@@ -560,7 +560,9 @@ func TestLotteryMigrationMatrix(t *testing.T) {
 		{
 			name: "postgresql", env: "TEST_POSTGRES_DSN", database: common.DatabaseTypePostgreSQL,
 			dialector: func(dsn string) gorm.Dialector {
-				return postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{DSN: dsn}}}
+				return postgresMigrationDialector{postgres.Dialector{Config: &postgres.Config{
+					DSN: dsn, PreferSimpleProtocol: true,
+				}}}
 			},
 		},
 	}
@@ -610,7 +612,7 @@ func TestLotteryMigrationMatrix(t *testing.T) {
 
 			// Representative latest-release structure: users and subscription
 			// orders already exist while lottery tables and ChargedQuota do not.
-			require.NoError(t, db.AutoMigrate(&User{}, &SubscriptionOrder{}, &TopUp{}, &Log{}))
+			require.NoError(t, db.AutoMigrate(&User{}, &SubscriptionOrder{}, &TopUp{}, &PerPayOrder{}, &Log{}))
 			if db.Migrator().HasColumn(&SubscriptionOrder{}, "charged_quota") {
 				require.NoError(t, db.Migrator().DropColumn(&SubscriptionOrder{}, "charged_quota"))
 			}
@@ -717,6 +719,7 @@ func TestLotteryMigrationMatrix(t *testing.T) {
 			require.NoError(t, db.First(&keptDraw, draw.Id).Error)
 			assert.Equal(t, draw.IdempotencyKey, keptDraw.IdempotencyKey)
 			t.Run("granted_attempts", testGrantedLotteryAttempts)
+			t.Run("payment_amount_upgrade", testLotteryPaymentAmountUpgrade)
 			t.Run("attempt_history", testLotteryAttemptHistory)
 		})
 	}
@@ -736,6 +739,7 @@ func testLotteryAttemptHistory(t *testing.T) {
 		return err
 	}))
 	now := time.Unix(activity.StartAt, 0).Add(time.Hour)
+	require.NoError(t, DB.Model(activity).UpdateColumn("payment_amount_start_at", now.Unix()-5).Error)
 	user, otherUser := lotteryTestUser(t, 0), lotteryTestUser(t, 0)
 	empty, err := GetLotteryAttemptHistoryPage(user.Id, 0, 0, now)
 	require.NoError(t, err)
@@ -762,6 +766,9 @@ func testLotteryAttemptHistory(t *testing.T) {
 		{PaymentMethod: PaymentMethodBalance, Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
 		{PaymentMethod: PaymentMethodStripe, Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
 		{PaymentProvider: PaymentProviderPerPay, PaymentMethod: PaymentProviderPerPay, Money: 1, CompleteTime: now.Unix() - 12, Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 6.75, CompleteTime: now.Unix() - 4, Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 8.24, CompleteTime: now.Unix() - 3, Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 30.01, CompleteTime: now.Unix() - 2, Status: common.TopUpStatusSuccess},
 	}
 	for i := range payments {
 		if payments[i].UserId == 0 {
@@ -786,6 +793,7 @@ func testLotteryAttemptHistory(t *testing.T) {
 	}
 	require.NoError(t, DB.Create(&grants).Error)
 	expected := []LotteryAttemptHistoryItem{
+		{Id: payments[20].Id, Source: "payment", Count: 3, CreatedAt: payments[20].CompleteTime},
 		{Id: grants[1].Id, Source: "admin_grant", Count: 1, Reason: grants[1].Reason, CreatedAt: grants[1].CreatedAt},
 		{Id: grants[0].Id, Source: "admin_grant", Count: 3, Reason: grants[0].Reason, CreatedAt: grants[0].CreatedAt},
 	}
@@ -799,7 +807,7 @@ func testLotteryAttemptHistory(t *testing.T) {
 	assert.EqualValues(t, len(expected), page.Total)
 	assert.Equal(t, 100, page.PageSize)
 	assert.Equal(t, expected, page.Items)
-	for _, number := range []int{1, 2, 3} {
+	for _, number := range []int{1, 2, 3, 4} {
 		page, err = GetLotteryAttemptHistoryPage(user.Id, number, 3, now)
 		require.NoError(t, err)
 		assert.EqualValues(t, len(expected), page.Total)
@@ -817,7 +825,7 @@ func testLotteryAttemptHistory(t *testing.T) {
 	require.NoError(t, DB.Delete(activity).Error)
 	page, err = GetLotteryAttemptHistoryPage(user.Id, 1, 20, now)
 	require.NoError(t, err)
-	assert.Equal(t, expected[:2], page.Items, "manual gift history remains available without a pool")
+	assert.Equal(t, expected[1:3], page.Items, "manual gift history remains available without a pool")
 }
 
 func TestPaymentLottery(t *testing.T) {
@@ -838,7 +846,7 @@ func testGrantedLotteryAttempts(t *testing.T) {
 	t.Helper()
 	var activity LotteryActivity
 	require.NoError(t, DB.Where("name = ?", PaymentLotteryName).First(&activity).Error)
-	now := time.Unix(activity.StartAt, 0).Add(time.Hour)
+	now := time.Unix(activity.PaymentAmountStartAt, 0).Add(time.Hour)
 	operator := lotteryTestUser(t, 0)
 	require.NoError(t, DB.Model(&operator).Update("role", common.RoleRootUser).Error)
 	user := lotteryTestUser(t, 0)
@@ -885,8 +893,8 @@ func testGrantedLotteryAttempts(t *testing.T) {
 	assert.Equal(t, 2, grant.Remaining)
 	require.NoError(t, SetLotteryActivityStatus(activity.Id, LotteryActivityActive, operator.Id))
 
-	payment := TopUp{UserId: user.Id, TradeNo: "grant-with-payment", PaymentProvider: PaymentProviderStripe,
-		PaymentMethod: PaymentMethodStripe, Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess}
+	payment := TopUp{UserId: user.Id, TradeNo: "grant-with-payment", PaymentProvider: PaymentProviderEpay,
+		PaymentMethod: "alipay", Money: 15, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess}
 	require.NoError(t, DB.Create(&payment).Error)
 	view, err = GetLotteryActivityView(activity.Id, user.Id, now)
 	require.NoError(t, err)
@@ -956,9 +964,6 @@ func testGrantedLotteryAttempts(t *testing.T) {
 	require.NoError(t, DB.First(grant, grant.Id).Error)
 	assert.Zero(t, grant.Remaining)
 	assert.Equal(t, "support", grant.Reason)
-	var usageCount int64
-	require.NoError(t, DB.Model(&LotteryPaymentUsage{}).Where("user_id = ?", user.Id).Count(&usageCount).Error)
-	assert.EqualValues(t, 1, usageCount, "manual attempts must not consume a payment twice")
 	view, err = GetLotteryActivityView(activity.Id, user.Id, now.Add(48*time.Hour))
 	require.NoError(t, err)
 	assert.Zero(t, view.RemainingAttempts)
@@ -966,14 +971,13 @@ func testGrantedLotteryAttempts(t *testing.T) {
 
 func testPaymentLottery(t *testing.T) {
 	t.Helper()
-	now := time.Now()
 	var activity *LotteryActivity
 	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
 		var err error
 		activity, err = EnsurePaymentLotteryTx(tx, 1)
 		return err
 	}))
-	now = time.Unix(activity.StartAt, 0)
+	now := time.Unix(activity.PaymentAmountStartAt, 0)
 	user := lotteryTestUser(t, 10)
 	prizes := []LotteryPrize{
 		{ActivityId: activity.Id, Code: "balance", Type: LotteryPrizeBalance, BalanceAmount: 2, BalanceQuota: 2, TotalStock: 2},
@@ -990,29 +994,27 @@ func testPaymentLottery(t *testing.T) {
 	require.NoError(t, CreateLotteryVersion(&version, items))
 	require.NoError(t, PublishLotteryVersion(version.Id, 1))
 
-	// Successful online subscriptions are mirrored in top_ups with an empty
-	// provider. The subscription and its mirror must grant one chance together.
+	// Successful online subscriptions are mirrored in top_ups with an empty provider.
 	subscription := SubscriptionOrder{
-		UserId: user.Id, TradeNo: "payment-lottery-subscription", Money: 1,
-		PaymentMethod: PaymentMethodStripe, PaymentProvider: PaymentProviderStripe,
+		UserId: user.Id, TradeNo: "payment-lottery-subscription", Money: 45,
+		PaymentMethod: "alipay", PaymentProvider: PaymentProviderEpay,
 		Status: common.TopUpStatusSuccess, CompleteTime: now.Unix(),
 	}
 	require.NoError(t, DB.Create(&subscription).Error)
 	payments := []TopUp{
-		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
-		{PaymentProvider: PaymentProviderPerPay, PaymentMethod: PaymentProviderPerPay, Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
-		{PaymentMethod: PaymentMethodStripe, Money: 1, TradeNo: subscription.TradeNo, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
-		{PaymentProvider: PaymentProviderCreem, PaymentMethod: PaymentMethodCreem, Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
-		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 1, CompleteTime: now.Unix() - 1, Status: common.TopUpStatusSuccess},
-		{PaymentProvider: PaymentProviderStripe, Money: 1, Status: common.TopUpStatusPending},
-		{PaymentProvider: PaymentProviderStripe, Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusExpired},
-		{PaymentProvider: PaymentProviderStripe, Money: 0, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
-		{PaymentProvider: PaymentProviderBalance, PaymentMethod: PaymentMethodBalance, Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
-		{Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
-		{PaymentProvider: PaymentProviderPerPay, PaymentMethod: PaymentProviderPerPay, Money: 1, Status: common.TopUpStatusPending},
-		{PaymentProvider: PaymentProviderPerPay, PaymentMethod: PaymentProviderPerPay, Money: 0, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
-		{PaymentProvider: PaymentProviderPerPay, PaymentMethod: PaymentProviderPerPay, Money: 1, CompleteTime: now.Unix() - 1, Status: common.TopUpStatusSuccess},
-		{PaymentProvider: PaymentProviderStripe, Money: 1, CompleteTime: now.Add(time.Hour).Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Amount: 30, Money: 6, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 8.98, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderPerPay, PaymentMethod: PaymentProviderPerPay, Money: 0.01, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentMethod: "alipay", Money: 45, TradeNo: subscription.TradeNo, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderCreem, PaymentMethod: PaymentMethodCreem, Money: 90, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 90, CompleteTime: now.Unix() - 1, Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 90, CompleteTime: now.Unix(), Status: common.TopUpStatusPending},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 90, CompleteTime: now.Unix(), Status: common.TopUpStatusExpired},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 0, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: PaymentMethodBalance, Money: 90, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{Money: 90, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderPerPay, PaymentMethod: PaymentProviderPerPay, Money: 90, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess},
+		{PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 90, CompleteTime: now.Add(time.Hour).Unix(), Status: common.TopUpStatusSuccess},
 	}
 	for i := range payments {
 		payments[i].UserId = user.Id
@@ -1023,11 +1025,31 @@ func testPaymentLottery(t *testing.T) {
 	}
 	view, err := GetLotteryActivityView(activity.Id, user.Id, now)
 	require.NoError(t, err)
+	assert.Equal(t, 3, view.RemainingAttempts, "14.98 CNY and unconfirmed transfers earn no additional draws")
+	assert.Equal(t, &LotteryPaymentProgress{TotalPaidCents: 5998, CentsToNextDraw: 2}, view.PaymentProgress)
+	require.NoError(t, DB.Create(&PerPayOrder{
+		TradeNo: payments[2].TradeNo, RequestedAmountCents: 1, PayableAmountCents: 2,
+		ReceivedAmountCents: 2, PaymentStatus: "CONFIRMED", RefundStatus: "NONE",
+	}).Error)
+	view, err = GetLotteryActivityView(activity.Id, user.Id, now)
+	require.NoError(t, err)
 	assert.Equal(t, 4, view.RemainingAttempts)
 	assert.True(t, view.Qualification.Eligible)
+	assert.Equal(t, &LotteryPaymentProgress{TotalPaidCents: 6000, CentsToNextDraw: 1500}, view.PaymentProgress)
 	otherUser := lotteryTestUser(t, 0)
+	emptyView, err := GetLotteryActivityView(activity.Id, otherUser.Id, now)
+	require.NoError(t, err)
+	assert.Equal(t, &LotteryPaymentProgress{CentsToNextDraw: 1500}, emptyView.PaymentProgress)
 	_, err = DrawLottery(activity.Id, otherUser.Id, "other-user", now)
 	assert.ErrorIs(t, err, ErrLotteryNotEligible)
+	require.NoError(t, DB.Create(&TopUp{
+		UserId: otherUser.Id, TradeNo: "payment-single", PaymentProvider: PaymentProviderEpay,
+		PaymentMethod: "alipay", Money: 60, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess,
+	}).Error)
+	singlePaymentView, err := GetLotteryActivityView(activity.Id, otherUser.Id, now)
+	require.NoError(t, err)
+	assert.Equal(t, view.RemainingAttempts, singlePaymentView.RemainingAttempts)
+	assert.Equal(t, view.PaymentProgress, singlePaymentView.PaymentProgress)
 
 	oldRandom := lotteryRandomSource
 	t.Cleanup(func() { lotteryRandomSource = oldRandom })
@@ -1052,6 +1074,7 @@ func testPaymentLottery(t *testing.T) {
 	view, err = GetLotteryActivityView(activity.Id, user.Id, now)
 	require.NoError(t, err)
 	assert.Equal(t, 1, view.RemainingAttempts)
+	assert.Equal(t, &LotteryPaymentProgress{TotalPaidCents: 6000, CentsToNextDraw: 1500}, view.PaymentProgress)
 	require.NoError(t, DB.Delete(&payments[len(payments)-1]).Error)
 	nextDay, err := DrawLottery(activity.Id, user.Id, "payment-tomorrow", now.Add(24*time.Hour))
 	require.NoError(t, err)
@@ -1062,6 +1085,13 @@ func testPaymentLottery(t *testing.T) {
 	assert.Equal(t, 14, user.Quota)
 	require.NoError(t, DB.First(&prizes[0], prizes[0].Id).Error)
 	assert.EqualValues(t, 2, prizes[0].IssuedStock)
+
+	require.NoError(t, DB.Model(&PerPayOrder{}).Where("trade_no = ?", payments[2].TradeNo).
+		Update("refund_status", "FULL").Error)
+	view, err = GetLotteryActivityView(activity.Id, user.Id, now.Add(24*time.Hour))
+	require.NoError(t, err)
+	assert.Zero(t, view.RemainingAttempts)
+	assert.Equal(t, &LotteryPaymentProgress{TotalPaidCents: 5998, CentsToNextDraw: 1502}, view.PaymentProgress)
 
 	// Configuration changes preserve outstanding chances and inventory.
 	require.NoError(t, SetLotteryActivityStatus(activity.Id, LotteryActivityPaused, 1))
@@ -1082,21 +1112,23 @@ func testPaymentLottery(t *testing.T) {
 	}))
 	require.NoError(t, SetLotteryActivityStatus(activity.Id, LotteryActivityActive, 1))
 
-	additional := TopUp{UserId: user.Id, TradeNo: "payment-rollback", PaymentProvider: PaymentProviderStripe,
-		PaymentMethod: PaymentMethodStripe, Money: 1, CompleteTime: now.Unix(), Status: common.TopUpStatusSuccess}
+	nextPaymentAt := now.Add(24 * time.Hour)
+	additional := TopUp{UserId: user.Id, TradeNo: "payment-rollback", PaymentProvider: PaymentProviderEpay,
+		PaymentMethod: "alipay", Money: 15.37, CompleteTime: nextPaymentAt.Unix(), Status: common.TopUpStatusSuccess}
 	require.NoError(t, DB.Create(&additional).Error)
 	_, err = AdjustLotteryStock(activity.Id, prizes[0].Id, 1, "payment-stock", 1, "restock")
 	require.NoError(t, err)
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).Update("quota", common.MaxWalletQuota).Error)
-	_, err = DrawLottery(activity.Id, user.Id, "payment-rollback", now)
+	_, err = DrawLottery(activity.Id, user.Id, "payment-rollback", nextPaymentAt)
 	assert.ErrorIs(t, err, ErrLotteryWalletLimit)
-	view, err = GetLotteryActivityView(activity.Id, user.Id, now)
+	view, err = GetLotteryActivityView(activity.Id, user.Id, nextPaymentAt)
 	require.NoError(t, err)
 	assert.Equal(t, 1, view.RemainingAttempts)
+	assert.Equal(t, &LotteryPaymentProgress{TotalPaidCents: 7535, CentsToNextDraw: 1465}, view.PaymentProgress)
 	require.NoError(t, DB.First(&prizes[0], prizes[0].Id).Error)
 	assert.EqualValues(t, 2, prizes[0].IssuedStock)
 
-	// Two different requests compete for the same remaining order.
+	// Two different requests compete for the last earned attempt.
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", user.Id).Update("quota", 0).Error)
 	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		sqlDB, err := DB.DB()
@@ -1110,7 +1142,7 @@ func testPaymentLottery(t *testing.T) {
 	for i := range 2 {
 		group.Go(func() {
 			<-start
-			_, err := DrawLottery(activity.Id, user.Id, fmt.Sprintf("payment-concurrent-%d", i), now)
+			_, err := DrawLottery(activity.Id, user.Id, fmt.Sprintf("payment-concurrent-%d", i), nextPaymentAt)
 			results <- err
 		})
 	}
@@ -1126,13 +1158,78 @@ func testPaymentLottery(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, successes)
-	var usages int64
-	require.NoError(t, DB.Model(&LotteryPaymentUsage{}).Where("user_id = ?", user.Id).Count(&usages).Error)
-	assert.EqualValues(t, 5, usages)
-	require.NoError(t, DB.AutoMigrate(&LotteryPaymentUsage{}))
-	var keptUsages int64
-	require.NoError(t, DB.Model(&LotteryPaymentUsage{}).Where("user_id = ?", user.Id).Count(&keptUsages).Error)
-	assert.Equal(t, usages, keptUsages)
-	duplicate := LotteryPaymentUsage{TopUpId: payments[1].Id, UserId: user.Id, DrawId: first.Draw.Id + 10000, CreatedAt: now.Unix()}
-	assert.Error(t, DB.Create(&duplicate).Error)
+	assert.NoError(t, DB.Create(&TopUp{
+		UserId: user.Id, TradeNo: "payment-with-carry", PaymentProvider: PaymentProviderEpay,
+		PaymentMethod: "alipay", Money: 14.65, CompleteTime: nextPaymentAt.Unix(), Status: common.TopUpStatusSuccess,
+	}).Error)
+	view, err = GetLotteryActivityView(activity.Id, user.Id, nextPaymentAt)
+	require.NoError(t, err)
+	assert.Equal(t, 1, view.RemainingAttempts, "unused cents carry across payments after an earned attempt is consumed")
+}
+
+func testLotteryPaymentAmountUpgrade(t *testing.T) {
+	t.Helper()
+	var activity LotteryActivity
+	require.NoError(t, DB.Where("name = ?", PaymentLotteryName).First(&activity).Error)
+	require.NoError(t, DB.Migrator().DropColumn(&LotteryActivity{}, "payment_amount_start_at"))
+	require.NoError(t, DB.Migrator().DropColumn(&LotteryDraw{}, "cumulative_paid"))
+	previousPayment := time.Unix(activity.StartAt, 0).Add(time.Hour)
+	ruleStart := previousPayment.Add(time.Second)
+	user := lotteryTestUser(t, 0)
+	payments := []TopUp{
+		{UserId: user.Id, TradeNo: "legacy-used", PaymentProvider: PaymentProviderStripe, PaymentMethod: PaymentMethodStripe, Money: 45, CompleteTime: previousPayment.Unix(), Status: common.TopUpStatusSuccess},
+		{UserId: user.Id, TradeNo: "legacy-unused", PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 45, CompleteTime: previousPayment.Unix(), Status: common.TopUpStatusSuccess},
+		{UserId: user.Id, TradeNo: "post-upgrade", PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Money: 30, CompleteTime: ruleStart.Unix(), Status: common.TopUpStatusSuccess},
+	}
+	require.NoError(t, DB.Create(&payments).Error)
+	version, err := findLotteryVersionTx(DB, activity.Id)
+	require.NoError(t, err)
+	var thanks LotteryPrize
+	require.NoError(t, DB.Where("activity_id = ? AND type = ?", activity.Id, LotteryPrizeThanks).First(&thanks).Error)
+	previousDraw := LotteryDraw{
+		ActivityId: activity.Id, VersionId: version.Id, UserId: user.Id, BusinessDate: LotteryBusinessDate(previousPayment),
+		AttemptNo: 1, IdempotencyKey: "legacy-used", RawPrizeId: thanks.Id, FinalPrizeId: thanks.Id,
+		Status: LotteryDrawCompleted, CreatedAt: previousPayment.Unix(),
+	}
+	require.NoError(t, DB.Omit("CumulativePaid").Create(&previousDraw).Error)
+	require.NoError(t, DB.Create(&LotteryPaymentUsage{
+		TopUpId: payments[0].Id, UserId: user.Id, DrawId: previousDraw.Id, CreatedAt: previousPayment.Unix(),
+	}).Error)
+
+	require.NoError(t, DB.AutoMigrate(&LotteryActivity{}, &LotteryDraw{}))
+	require.NoError(t, initializeLotteryPaymentAmountRule(ruleStart.Unix()))
+	recorder := &migrationSQLRecorder{}
+	require.NoError(t, DB.Session(&gorm.Session{Logger: recorder}).AutoMigrate(&LotteryActivity{}, &LotteryDraw{}))
+	require.NoError(t, initializeLotteryPaymentAmountRule(ruleStart.Add(time.Hour).Unix()))
+	assert.Empty(t, recorder.schemaMutations())
+
+	duplicateUsage := LotteryPaymentUsage{
+		TopUpId: payments[0].Id, UserId: user.Id, DrawId: previousDraw.Id + 10000, CreatedAt: ruleStart.Unix(),
+	}
+	assert.Error(t, DB.Create(&duplicateUsage).Error)
+	duplicateDraw := previousDraw
+	duplicateDraw.Id = 0
+	duplicateDraw.IdempotencyKey = "duplicate-attempt"
+	assert.Error(t, DB.Create(&duplicateDraw).Error)
+	duplicateDraw = previousDraw
+	duplicateDraw.Id = 0
+	duplicateDraw.AttemptNo++
+	assert.Error(t, DB.Create(&duplicateDraw).Error)
+	view, err := GetLotteryActivityView(activity.Id, user.Id, ruleStart)
+	require.NoError(t, err)
+	assert.Equal(t, 3, view.RemainingAttempts, "one unused old chance plus two new chances")
+	assert.Equal(t, &LotteryPaymentProgress{TotalPaidCents: 3000, CentsToNextDraw: 1500}, view.PaymentProgress)
+	retry, err := DrawLottery(activity.Id, user.Id, "legacy-used", ruleStart)
+	require.NoError(t, err)
+	assert.True(t, retry.Reused)
+	assert.Equal(t, previousDraw.Id, retry.Draw.Id)
+	oldRandom := lotteryRandomSource
+	lotteryRandomSource = func() (int64, error) { return LotteryWeightTotal - 1, nil }
+	t.Cleanup(func() { lotteryRandomSource = oldRandom })
+	for index := range 3 {
+		_, err := DrawLottery(activity.Id, user.Id, fmt.Sprintf("upgraded-%d", index), ruleStart)
+		require.NoError(t, err)
+	}
+	_, err = DrawLottery(activity.Id, user.Id, "upgrade-exhausted", ruleStart)
+	assert.ErrorIs(t, err, ErrLotteryNotEligible)
 }

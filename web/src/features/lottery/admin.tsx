@@ -51,9 +51,10 @@ import {
 import { LotteryAdminAudit } from './components/admin-audit'
 import { LotteryCurrentConfiguration } from './components/current-configuration'
 import { LotteryVersionForm } from './components/version-form'
+import { paymentLotteryRule } from './lib/payment-rule'
 
 export function LotteryAdmin() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const user = useAuthStore((state) => state.auth.user)
   const [tab, setTab] = useState<string | null>(null)
@@ -171,11 +172,7 @@ export function LotteryAdmin() {
                   )}
                 </div>
                 <CardDescription className='space-y-1'>
-                  <p>
-                    {t(
-                      'Each successful online payment grants one draw. Unused draws carry over.'
-                    )}
-                  </p>
+                  <p>{paymentLotteryRule(t, i18n)}</p>
                   <p>
                     {t(
                       'Only payments completed after the prize pool is enabled count.'

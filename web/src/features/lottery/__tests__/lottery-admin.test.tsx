@@ -140,6 +140,9 @@ it('creates an active prize pool on the first configuration save without creatin
   const user = userEvent.setup()
 
   expect(await screen.findByLabelText('Lottery title')).toBeVisible()
+  expect(screen.getByLabelText('Lottery rules')).toHaveValue(
+    'Earn one draw per CNY 15 paid via Epay or PerPay. Leftover amounts and unused draws carry over.'
+  )
   expect(screen.queryByText('Create activity')).not.toBeInTheDocument()
   expect(screen.queryByLabelText('Required spend')).not.toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'Save configuration' }))
@@ -166,6 +169,9 @@ it('keeps published prizes editable and preserves their identity and inventory w
   const user = userEvent.setup()
 
   const title = await screen.findByLabelText('Lottery title')
+  expect(screen.getByLabelText('Lottery rules')).toHaveValue(
+    publishedVersion.rule_text.en
+  )
   await user.clear(title)
   await user.type(title, 'Payment rewards')
   expect(

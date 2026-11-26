@@ -62,6 +62,7 @@ import {
   lotteryVersionFormToPayload,
   type LotteryVersionFormValues,
 } from '../lib/forms'
+import { paymentLotteryRule } from '../lib/payment-rule'
 import type { LotteryAdminVersion } from '../types'
 
 type LotteryVersionFormProps = {
@@ -87,18 +88,18 @@ function versionDefaults(
   activityName: string,
   latestVersion: LotteryAdminVersion | undefined,
   locale: string,
-  defaultRule: string
+  ruleText: string
 ): LotteryVersionFormValues {
   if (!latestVersion) {
     return {
       title: activityName,
-      ruleText: defaultRule,
+      ruleText,
       prizes: DEFAULT_LOTTERY_PRIZES.map((prize) => ({ ...prize })),
     }
   }
   return {
     title: localizedValue(latestVersion.title, locale) || activityName,
-    ruleText: localizedValue(latestVersion.rule_text, locale) || defaultRule,
+    ruleText,
     prizes: latestVersion.prizes.map((prize) => ({
       prizeId: prize.id,
       code: prize.code,
@@ -117,8 +118,10 @@ export function LotteryVersionForm(props: LotteryVersionFormProps) {
   const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language) || 'en'
-  const defaultRule = t(
-    'Each successful online payment grants one draw. Unused draws carry over.'
+  const ruleText = paymentLotteryRule(
+    t,
+    i18n,
+    props.latestVersion && localizedValue(props.latestVersion.rule_text, locale)
   )
   const schema = getLotteryVersionFormSchema(t)
   const form = useForm<LotteryVersionFormValues>({
@@ -127,7 +130,7 @@ export function LotteryVersionForm(props: LotteryVersionFormProps) {
       props.activityName,
       props.latestVersion,
       locale,
-      defaultRule
+      ruleText
     ),
   })
   const prizes = useWatch({ control: form.control, name: 'prizes' })
@@ -144,11 +147,11 @@ export function LotteryVersionForm(props: LotteryVersionFormProps) {
         props.activityName,
         props.latestVersion,
         locale,
-        defaultRule
+        ruleText
       )
     )
   }, [
-    defaultRule,
+    ruleText,
     form,
     locale,
     props.activityId,

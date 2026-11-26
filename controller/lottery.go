@@ -178,7 +178,7 @@ func lotteryPublicView(c *gin.Context, view *model.LotteryActivityView) gin.H {
 		title = view.Activity.Name
 	}
 	ruleText := localizedLotteryText(view.Version.RuleText, lang)
-	if ruleText == "" {
+	if ruleText == "" && view.Activity.Name != model.PaymentLotteryName {
 		ruleText = localizedLotteryText(model.LotteryLocalizedText{
 			"en":    "Lottery rules are provided by the server.",
 			"zh":    "抽奖规则由服务端提供。",
@@ -234,7 +234,7 @@ func lotteryPublicView(c *gin.Context, view *model.LotteryActivityView) gin.H {
 			"available":                     available,
 		})
 	}
-	return gin.H{
+	result := gin.H{
 		"id":                 view.Activity.Id,
 		"name":               view.Activity.Name,
 		"start_at":           view.Activity.StartAt,
@@ -255,6 +255,10 @@ func lotteryPublicView(c *gin.Context, view *model.LotteryActivityView) gin.H {
 		"eligibility_reason": view.EligibilityReason,
 		"prizes":             prizes,
 	}
+	if view.PaymentProgress != nil {
+		result["payment_progress"] = view.PaymentProgress
+	}
+	return result
 }
 
 func GetLotteryActivities(c *gin.Context) {

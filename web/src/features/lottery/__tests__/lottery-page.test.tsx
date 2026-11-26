@@ -16,11 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  focusManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, expect, it, vi } from 'vitest'
+import i18next from 'i18next'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import zh from '@/i18n/locales/zh.json'
 import { api } from '@/lib/api'
 
 import { Lottery } from '../index'
@@ -72,7 +78,7 @@ const prizes = [
 
 const activity: LotteryActivity = {
   id: 7,
-  name: 'evening-lottery',
+  name: 'online-payment-lottery',
   start_at: 1,
   end_at: 4_102_444_800,
   consume_start_at: 1,
@@ -81,8 +87,7 @@ const activity: LotteryActivity = {
   version_id: 3,
   status: 'eligible',
   title: 'Evening lottery',
-  rule_text:
-    'Each successful online payment grants one draw. Unused draws carry over.',
+  rule_text: 'Unused draws carry over.',
   threshold_quota: 500_000,
   base_used: false,
   remaining_attempts: 3,
@@ -143,7 +148,13 @@ function mockLotteryGet(
   })
 }
 
-afterEach(() => {
+beforeEach(() => {
+  i18next.addResourceBundle('zhCN', 'translation', zh.translation)
+})
+
+afterEach(async () => {
+  await i18next.changeLanguage('en')
+  i18next.removeResourceBundle('zhCN', 'translation')
   vi.restoreAllMocks()
 })
 
@@ -178,14 +189,91 @@ it('shows an equal-segment prize wheel without exposing probability values', asy
   expect(screen.queryByText('25.00%')).not.toBeInTheDocument()
   expect(screen.queryByText('50.00%')).not.toBeInTheDocument()
   expect(screen.getByText('Remaining: 3')).toBeVisible()
+  expect(screen.getByText(activity.rule_text)).toBeVisible()
   expect(
-    screen.getByText(
-      'Each successful online payment grants one draw. Unused draws carry over.'
-    )
-  ).toBeVisible()
+    screen.queryByText(/^Total qualifying payments:/)
+  ).not.toBeInTheDocument()
   expect(screen.queryByText('Required spend')).not.toBeInTheDocument()
 
   client.clear()
+})
+
+it.each([
+  { name: 'missing rules', ruleText: '' },
+  {
+    name: 'a saved former default',
+    ruleText: '每笔在线支付成功可获得一次抽奖机会，未使用的次数可累计保留。',
+  },
+])('shows the cumulative payment rule for $name', async ({ ruleText }) => {
+  mockLotteryGet([{ ...activity, rule_text: ruleText }])
+  const client = renderLottery()
+
+  expect(
+    await screen.findByText(
+      'Earn one draw per CNY 15 paid via Epay or PerPay. Leftover amounts and unused draws carry over.'
+    )
+  ).toBeVisible()
+  client.clear()
+})
+
+it('localizes the total and the cents needed for another draw when the language changes', async () => {
+  mockLotteryGet([
+    {
+      ...activity,
+      payment_progress: { total_paid_cents: 5998, cents_to_next_draw: 2 },
+    },
+  ])
+  const client = renderLottery()
+
+  expect(
+    await screen.findByText('Total qualifying payments: CNY 59.98')
+  ).toBeVisible()
+  expect(screen.getByText('CNY 0.02 to earn another draw')).toBeVisible()
+
+  await act(async () => {
+    await i18next.changeLanguage('zhCN')
+  })
+  expect(screen.getByText('计入抽奖的累计实付：59.98 元')).toBeVisible()
+  expect(screen.getByText('再付 0.02 元可获得 1 次抽奖机会')).toBeVisible()
+  client.clear()
+})
+
+it('refreshes payment progress when the page regains focus after a payment', async () => {
+  const get = mockLotteryGet([
+    {
+      ...activity,
+      payment_progress: { total_paid_cents: 1400, cents_to_next_draw: 100 },
+    },
+  ])
+  const client = renderLottery()
+  try {
+    expect(await screen.findByText('CNY 1 to earn another draw')).toBeVisible()
+    get.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: [
+          {
+            ...activity,
+            payment_progress: {
+              total_paid_cents: 1500,
+              cents_to_next_draw: 1500,
+            },
+          },
+        ],
+      },
+    })
+    await act(async () => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    expect(
+      await screen.findByText('Total qualifying payments: CNY 15')
+    ).toBeVisible()
+    expect(screen.getByText('CNY 15 to earn another draw')).toBeVisible()
+  } finally {
+    client.clear()
+    focusManager.setFocused(undefined)
+  }
 })
 
 it('disables the wheel when the activity qualification is not satisfied', async () => {
@@ -194,6 +282,7 @@ it('disables the wheel when the activity qualification is not satisfied', async 
       ...activity,
       status: 'ineligible',
       remaining_attempts: 0,
+      payment_progress: { total_paid_cents: 0, cents_to_next_draw: 1500 },
       qualification: {
         ...activity.qualification,
         eligible: false,
@@ -205,6 +294,8 @@ it('disables the wheel when the activity qualification is not satisfied', async 
 
   expect(await screen.findByTestId('lottery-wheel-disc')).toBeVisible()
   expect(screen.getByRole('button', { name: 'Unavailable' })).toBeDisabled()
+  expect(screen.getByText('Total qualifying payments: CNY 0')).toBeVisible()
+  expect(screen.getByText('CNY 15 to earn another draw')).toBeVisible()
   expect(
     screen.queryByText('Complete an online payment to receive a draw.')
   ).not.toBeInTheDocument()

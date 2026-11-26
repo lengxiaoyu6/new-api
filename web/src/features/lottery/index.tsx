@@ -52,12 +52,14 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useMediaQuery } from '@/hooks/use-media-query'
-import { formatQuota, formatTimestampToDate } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber, formatQuota, formatTimestampToDate } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { drawLottery, getLotteryActivities, getLotteryHistory } from './api'
 import { LotteryAttemptHistory } from './components/lottery-attempt-history'
 import { LotteryWheel } from './components/lottery-wheel'
+import { paymentLotteryRule } from './lib/payment-rule'
 import { getLotteryWheelRotation } from './lib/wheel'
 import type {
   LotteryActivity,
@@ -139,7 +141,7 @@ function HistoryRows(props: { rows: LotteryDraw[] }) {
 }
 
 function ActivityCard(props: { activity: LotteryActivity; active: boolean }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const queryClient = useQueryClient()
   const shouldReduceMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const [wheelRotation, setWheelRotation] = useState(0)
@@ -215,6 +217,12 @@ function ActivityCard(props: { activity: LotteryActivity; active: boolean }) {
     setIsSpinning(false)
   }
   const statusLabel = statusKeys[props.activity.status] || props.activity.status
+  const ruleText =
+    props.activity.name === 'online-payment-lottery'
+      ? paymentLotteryRule(t, i18n, props.activity.rule_text)
+      : props.activity.rule_text
+  const paymentProgress = props.activity.payment_progress
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
 
   return (
     <Card>
@@ -225,9 +233,7 @@ function ActivityCard(props: { activity: LotteryActivity; active: boolean }) {
               <Gift className='size-4' aria-hidden='true' />
               <span className='truncate'>{props.activity.title}</span>
             </CardTitle>
-            <CardDescription className='mt-1'>
-              {props.activity.rule_text}
-            </CardDescription>
+            <CardDescription className='mt-1'>{ruleText}</CardDescription>
           </div>
           <Badge variant={statusVariant(props.activity.status)}>
             {t(statusLabel)}
@@ -237,6 +243,26 @@ function ActivityCard(props: { activity: LotteryActivity; active: boolean }) {
           <span>
             {t('Remaining')}: {props.activity.remaining_attempts}
           </span>
+          {paymentProgress && (
+            <>
+              <span>
+                {t('Total qualifying payments: CNY {{amount}}', {
+                  amount: formatNumber(
+                    paymentProgress.total_paid_cents / 100,
+                    locale
+                  ),
+                })}
+              </span>
+              <span>
+                {t('CNY {{amount}} to earn another draw', {
+                  amount: formatNumber(
+                    paymentProgress.cents_to_next_draw / 100,
+                    locale
+                  ),
+                })}
+              </span>
+            </>
+          )}
         </div>
       </CardHeader>
       <CardContent className='space-y-4 pt-4'>
@@ -395,6 +421,8 @@ export function Lottery() {
   const [activeTab, setActiveTab] = useState('draw')
   const activitiesQuery = useQuery({
     queryKey: ['lottery-activities'],
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: 'always',
     queryFn: async () => {
       const response = await getLotteryActivities()
       if (!response.success) {

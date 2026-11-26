@@ -405,6 +405,9 @@ func migrateDB() error {
 	if err := migrateLotteryIndexes(); err != nil {
 		return err
 	}
+	if err := initializeLotteryPaymentAmountRule(common.GetTimestamp() + 1); err != nil {
+		return err
+	}
 	if err := migratePerfMetricIndexes(); err != nil {
 		return err
 	}
@@ -507,6 +510,9 @@ func migrateDBFast() error {
 		}
 	}
 	if err := migrateLotteryIndexes(); err != nil {
+		return err
+	}
+	if err := initializeLotteryPaymentAmountRule(common.GetTimestamp() + 1); err != nil {
 		return err
 	}
 	if err := migratePerfMetricIndexes(); err != nil {

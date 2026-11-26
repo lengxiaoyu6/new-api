@@ -39,6 +39,7 @@ import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber, formatQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
+import { paymentLotteryRule } from '../lib/payment-rule'
 import type { LotteryAdminVersion } from '../types'
 import { LotteryStockForm } from './stock-form'
 
@@ -77,11 +78,12 @@ export function LotteryCurrentConfiguration(
     version.title.en ||
     version.title.zh ||
     Object.values(version.title).find(Boolean)
-  const rules =
+  const configuredRules =
     version.rule_text[locale] ||
     version.rule_text.en ||
     version.rule_text.zh ||
     Object.values(version.rule_text).find(Boolean)
+  const rules = paymentLotteryRule(t, i18n, configuredRules)
 
   return (
     <div

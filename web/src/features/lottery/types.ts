@@ -49,6 +49,10 @@ export type LotteryActivity = {
   threshold_quota: number
   base_used: boolean
   remaining_attempts: number
+  payment_progress?: {
+    total_paid_cents: number
+    cents_to_next_draw: number
+  }
   extra_granted: boolean
   extra_available: boolean
   eligibility_reason: string

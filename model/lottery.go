@@ -88,18 +88,19 @@ func (v *LotteryLocalizedText) Scan(value any) error {
 }
 
 type LotteryActivity struct {
-	Id             int    `json:"id" gorm:"primaryKey"`
-	Name           string `json:"name" gorm:"type:varchar(128);not null;uniqueIndex"`
-	StartAt        int64  `json:"start_at" gorm:"bigint;not null;index"`
-	EndAt          int64  `json:"end_at" gorm:"bigint;not null;index"`
-	ConsumeStartAt int64  `json:"consume_start_at" gorm:"bigint;not null"`
-	ConsumeEndAt   int64  `json:"consume_end_at" gorm:"bigint;not null"`
-	Status         string `json:"status" gorm:"type:varchar(16);not null;index"`
-	MaxAttempts    int    `json:"max_attempts" gorm:"not null"`
-	CreatedBy      int    `json:"created_by" gorm:"index"`
-	UpdatedBy      int    `json:"updated_by" gorm:"index"`
-	CreatedAt      int64  `json:"created_at" gorm:"bigint"`
-	UpdatedAt      int64  `json:"updated_at" gorm:"bigint"`
+	Id                   int    `json:"id" gorm:"primaryKey"`
+	Name                 string `json:"name" gorm:"type:varchar(128);not null;uniqueIndex"`
+	StartAt              int64  `json:"start_at" gorm:"bigint;not null;index"`
+	EndAt                int64  `json:"end_at" gorm:"bigint;not null;index"`
+	ConsumeStartAt       int64  `json:"consume_start_at" gorm:"bigint;not null"`
+	ConsumeEndAt         int64  `json:"consume_end_at" gorm:"bigint;not null"`
+	PaymentAmountStartAt int64  `json:"payment_amount_start_at,omitempty" gorm:"bigint;not null;default:0"`
+	Status               string `json:"status" gorm:"type:varchar(16);not null;index"`
+	MaxAttempts          int    `json:"max_attempts" gorm:"not null"`
+	CreatedBy            int    `json:"created_by" gorm:"index"`
+	UpdatedBy            int    `json:"updated_by" gorm:"index"`
+	CreatedAt            int64  `json:"created_at" gorm:"bigint"`
+	UpdatedAt            int64  `json:"updated_at" gorm:"bigint"`
 }
 
 type LotteryVersion struct {
@@ -182,6 +183,7 @@ type LotteryDraw struct {
 	ConversionReason string `json:"-" gorm:"type:varchar(64);not null"`
 	Status           string `json:"-" gorm:"type:varchar(16);not null"`
 	BalanceQuota     int64  `json:"-" gorm:"not null"`
+	CumulativePaid   bool   `json:"-"`
 	CreatedAt        int64  `json:"created_at" gorm:"bigint;index"`
 }
 
@@ -247,6 +249,7 @@ type LotteryActivityView struct {
 	BusinessDate      string                    `json:"business_date"`
 	BaseUsed          bool                      `json:"base_used"`
 	RemainingAttempts int                       `json:"remaining_attempts"`
+	PaymentProgress   *LotteryPaymentProgress   `json:"payment_progress,omitempty"`
 	ExtraGranted      bool                      `json:"extra_granted"`
 	ExtraAvailable    bool                      `json:"extra_available"`
 	Status            string                    `json:"status"`
@@ -860,15 +863,25 @@ func drawLotteryTx(tx *gorm.DB, activityID, userID int, idempotencyKey string, a
 	}
 	var payment TopUp
 	var grant LotteryAttemptGrant
+	var cumulativePaid bool
 	participation := &LotteryParticipation{}
 	if paymentBased {
-		err := paymentLotteryOrders(tx, userID, activity.StartAt, acceptedAt.Unix()).
+		err := legacyLotteryPayments(tx, userID, activity, acceptedAt.Unix()).
+			Where("id NOT IN (?)", usedLotteryPayments(tx, userID)).
 			Order("complete_time asc, id asc").First(&payment).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			err = lockForUpdate(tx).Where("user_id = ? AND remaining > 0", userID).
-				Order("id asc").First(&grant).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, ErrLotteryNotEligible
+			_, remaining, amountErr := cumulativeLotteryPaymentStatus(tx, userID, activity, acceptedAt.Unix())
+			if amountErr != nil {
+				return nil, amountErr
+			}
+			cumulativePaid = remaining > 0
+			err = nil
+			if !cumulativePaid {
+				err = lockForUpdate(tx).Where("user_id = ? AND remaining > 0", userID).
+					Order("id asc").First(&grant).Error
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil, ErrLotteryNotEligible
+				}
 			}
 		}
 		if err != nil {
@@ -1012,8 +1025,9 @@ func drawLotteryTx(tx *gorm.DB, activityID, userID int, idempotencyKey string, a
 		AttemptNo: attemptNo, IdempotencyKey: idempotencyKey, RawPrizeId: raw.Prize.Id,
 		FinalPrizeId: final.Prize.Id, RandomValue: randomValue, RangeStart: rangeStart,
 		RangeEnd: rangeEnd, RandomAlgorithm: LotteryRandomAlgorithm, ConversionReason: conversionReason, Status: LotteryDrawCompleted,
-		BalanceQuota: final.Prize.BalanceQuota,
-		CreatedAt:    acceptedAt.Unix(),
+		BalanceQuota:   final.Prize.BalanceQuota,
+		CumulativePaid: cumulativePaid,
+		CreatedAt:      acceptedAt.Unix(),
 	}
 	if err := tx.Create(draw).Error; err != nil {
 		// All mutable state has already been changed in this transaction. Do not
