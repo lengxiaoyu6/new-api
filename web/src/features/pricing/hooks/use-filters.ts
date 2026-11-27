@@ -35,7 +35,7 @@ import {
   filterBySearch,
   extractAllTags,
 } from '../lib/filters'
-import type { PricingModel, TokenUnit } from '../types'
+import type { ModelOrder, PricingModel, TokenUnit } from '../types'
 
 type FilterState = {
   search?: string
@@ -57,7 +57,11 @@ function normalizeViewMode(value: unknown): ViewMode {
   return VIEW_MODES.TABLE
 }
 
-export function useFilters(models: PricingModel[], catalogGroups: string[]) {
+export function useFilters(
+  models: PricingModel[],
+  catalogGroups: string[],
+  modelOrder?: ModelOrder
+) {
   const search = useSearch({ from: '/pricing/' })
   const [filterState, setFilterState] = useState<FilterState>(() => ({
     search: search.search,
@@ -74,7 +78,7 @@ export function useFilters(models: PricingModel[], catalogGroups: string[]) {
 
   const searchInput = filterState.search || ''
   const debouncedSearchInput = useDebounce(searchInput, 200)
-  const sortBy = filterState.sort || SORT_OPTIONS.NAME
+  const sortBy = filterState.sort || SORT_OPTIONS.RECOMMENDED
   const vendorFilter = filterState.vendor || FILTER_ALL
   const searchModels = useMemo(
     () => filterBySearch(models, debouncedSearchInput),
@@ -120,7 +124,7 @@ export function useFilters(models: PricingModel[], catalogGroups: string[]) {
   )
   const setSortBy = useCallback(
     (v: string) =>
-      updateFilters({ sort: v === SORT_OPTIONS.NAME ? undefined : v }),
+      updateFilters({ sort: v === SORT_OPTIONS.RECOMMENDED ? undefined : v }),
     [updateFilters]
   )
   const setVendorFilter = useCallback(
@@ -185,9 +189,11 @@ export function useFilters(models: PricingModel[], catalogGroups: string[]) {
       endpointType: endpointTypeFilter,
       tag: tagFilter,
       sortBy,
+      modelOrder,
     })
   }, [
     searchModels,
+    modelOrder,
     debouncedSearchInput,
     catalogGroups.length,
     availableGroups.length,

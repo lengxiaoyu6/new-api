@@ -61,6 +61,8 @@ afterEach(() => {
 
 function toolbarProps(): PricingToolbarProps {
   return {
+    sortBy: 'recommended',
+    onSortChange: vi.fn(),
     searchInput: '',
     onSearchChange: vi.fn(),
     onClearSearch: vi.fn(),
@@ -253,12 +255,12 @@ describe('pricing controls', () => {
       </main>
     )
 
-    expect(getComputedStyle(screen.getByRole('combobox')).height).toBe('40px')
+    expect(getComputedStyle(screen.getByRole('combobox')).height).toBe('2.5rem')
     expect(
       getComputedStyle(
         screen.getByRole('group', { name: 'Price display mode' })
       ).height
-    ).toBe('40px')
+    ).toBe('2.5rem')
   })
 
   it('keeps page-size options inside the catalog theme and applies a selected page size', async () => {
@@ -504,6 +506,39 @@ describe('pricing controls', () => {
     ).toBeVisible()
     expect(screen.getByRole('button', { name: /^Vendor A\s*1$/ })).toBeVisible()
     expect(screen.queryByRole('button', { name: /^Vendor B\s*1$/ })).toBeNull()
+  })
+
+  it('selects price sorting from the shared dropdown', async () => {
+    const props = toolbarProps()
+    const user = userEvent.setup()
+    render(<PricingToolbar {...props} />)
+    await user.click(screen.getByRole('button', { name: 'Recommended' }))
+    await user.click(
+      screen.getByRole('menuitem', { name: 'Input Price: Low to High' })
+    )
+    expect(props.onSortChange).toHaveBeenCalledWith('input-price-low')
+  })
+
+  it('lists the model order sorts above the name and price sorts', async () => {
+    const props = { ...toolbarProps(), sortBy: 'recommended' }
+    const user = userEvent.setup()
+    render(<PricingToolbar {...props} />)
+    await user.click(screen.getByRole('button', { name: 'Recommended' }))
+    const [orderGroup, otherGroup] = within(
+      await screen.findByRole('menu')
+    ).getAllByRole('group')
+    expect(
+      within(orderGroup)
+        .getAllByRole('menuitem')
+        .map((item) => item.textContent)
+    ).toEqual(['Recommended', 'Most requests', 'Most tokens'])
+    expect(within(otherGroup).getAllByRole('menuitem')[0]).toHaveTextContent(
+      'Name'
+    )
+    await user.click(
+      within(orderGroup).getByRole('menuitem', { name: 'Most requests' })
+    )
+    expect(props.onSortChange).toHaveBeenCalledWith('requests')
   })
 
   it('selects a group from the mobile selector', async () => {

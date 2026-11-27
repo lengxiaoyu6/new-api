@@ -58,6 +58,7 @@ export function Pricing() {
     usableGroup,
     endpointMap,
     autoGroups,
+    modelOrder,
     isLoading,
     priceRate,
     usdExchangeRate,
@@ -70,6 +71,8 @@ export function Pricing() {
 
   const {
     searchInput,
+    sortBy,
+    setSortBy,
     vendorFilter,
     groupFilter,
     tokenUnit,
@@ -83,7 +86,7 @@ export function Pricing() {
     hasActiveFilters,
     clearFilters,
     clearSearch,
-  } = useFilters(models || [], catalogGroups)
+  } = useFilters(models || [], catalogGroups, modelOrder)
 
   const selectedGroupInfo = usableGroup[groupFilter]
   const groupDescription =
@@ -172,6 +175,8 @@ export function Pricing() {
                 aria-label={t('Models')}
               >
                 <PricingToolbar
+                  sortBy={sortBy}
+                  onSortChange={setSortBy}
                   searchInput={searchInput}
                   onSearchChange={setSearchInput}
                   onClearSearch={clearSearch}

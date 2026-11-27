@@ -277,8 +277,8 @@ func TestExecuteTaskSubmissionHonorsRouteRetainResult(t *testing.T) {
 		immediate     *relaycommon.TaskInfo
 		wantDiscarded bool
 	}{
-		{"immediate success is discarded", &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: "100%"}, true},
-		{"immediate failure is discarded", &relaycommon.TaskInfo{Status: model.TaskStatusFailure, Reason: "rejected"}, true},
+		{"immediate success is discarded", &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, Progress: "100%", Url: "data:image/png;base64,QUFB"}, true},
+		{"immediate failure is discarded", &relaycommon.TaskInfo{Status: model.TaskStatusFailure, Reason: "rejected", Url: "https://cdn.example/rejected.png"}, true},
 		{"asynchronous result is retained", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -320,6 +320,8 @@ func TestExecuteTaskSubmissionHonorsRouteRetainResult(t *testing.T) {
 			require.NoError(t, database.Model(&model.Task{}).Where("task_id = ? AND data IS NULL", "task_public").Count(&nullCount).Error)
 			if tc.wantDiscarded {
 				assert.Equal(t, int64(1), nullCount, "snapshot column must stay NULL")
+				assert.Equal(t, tc.immediate.Url, outcome.Task.PrivateData.ResultURL, "the presenter keeps the in-memory result URL")
+				assert.Empty(t, stored.PrivateData.ResultURL, "discarded result URLs must not be persisted")
 				artifacts, err := projectTaskArtifacts(&stored)
 				require.NoError(t, err)
 				assert.Empty(t, artifacts)

@@ -16,8 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { ArrowUpDown, Check } from 'lucide-react'
+import { Fragment } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   Select,
   SelectContent,
@@ -27,12 +38,16 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { cn } from '@/lib/utils'
 
+import { getSortLabels, MODEL_ORDER_SORTS, type SortOption } from '../constants'
 import { getCatalogGroups } from '../lib/filters'
 import type { PriceDisplayMode } from '../types'
 import { SearchBar } from './search-bar'
 
 export type PricingToolbarProps = {
+  sortBy: string
+  onSortChange: (value: string) => void
   searchInput: string
   onSearchChange: (value: string) => void
   onClearSearch: () => void
@@ -46,6 +61,18 @@ export type PricingToolbarProps = {
 
 export function PricingToolbar(props: PricingToolbarProps) {
   const { t } = useTranslation()
+  const sortLabels = getSortLabels(t)
+  const sortEntries = Object.entries(sortLabels)
+  const sortGroups = [
+    {
+      id: 'order',
+      entries: sortEntries.filter(([value]) => MODEL_ORDER_SORTS.has(value)),
+    },
+    {
+      id: 'other',
+      entries: sortEntries.filter(([value]) => !MODEL_ORDER_SORTS.has(value)),
+    },
+  ]
   const groups = getCatalogGroups(props.groups)
   const selectedGroup = groups.includes(props.groupFilter)
     ? props.groupFilter
@@ -96,6 +123,49 @@ export function PricingToolbar(props: PricingToolbarProps) {
             </SelectContent>
           </Select>
         )}
+        <DropdownMenu modal={false}>
+          <DropdownMenuTrigger
+            render={
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='rounded-full text-xs'
+              />
+            }
+          >
+            <ArrowUpDown className='size-3.5' aria-hidden />
+            <span>{sortLabels[props.sortBy as SortOption] || t('Sort')}</span>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align='end'
+            className='gateway-home gateway-catalog gateway-catalog-overlay w-44'
+          >
+            {sortGroups.map((group, index) => (
+              <Fragment key={group.id}>
+                {index > 0 && <DropdownMenuSeparator />}
+                <DropdownMenuGroup>
+                  {group.entries.map(([value, label]) => (
+                    <DropdownMenuItem
+                      key={value}
+                      onClick={() => props.onSortChange(value)}
+                      className='gap-2'
+                    >
+                      <Check
+                        className={cn(
+                          'size-4 shrink-0',
+                          props.sortBy === value ? 'opacity-100' : 'opacity-0'
+                        )}
+                        aria-hidden
+                      />
+                      {label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </Fragment>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
         <ToggleGroup
           aria-label={t('Price display mode')}
           value={[props.priceDisplayMode]}

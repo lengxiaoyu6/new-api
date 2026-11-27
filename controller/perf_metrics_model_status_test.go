@@ -18,6 +18,7 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
@@ -148,6 +149,7 @@ func TestGetPerfMetricsSummaryFiltersSelectedGroup(t *testing.T) {
 			previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
 			previousMaster, previousSQLite := common.IsMasterNode, common.SQLitePath
 			previousGroups := ratio_setting.GroupRatio2JSONString()
+			previousUsableGroups := setting.UserUsableGroups2JSONString()
 			common.IsMasterNode = false
 			if dialect.name == "sqlite" {
 				common.SQLitePath, isolatedDSN = isolatedDSN, "local"
@@ -159,6 +161,7 @@ func TestGetPerfMetricsSummaryFiltersSelectedGroup(t *testing.T) {
 				common.IsMasterNode, common.SQLitePath = previousMaster, previousSQLite
 				common.SetDatabaseTypes(previousMain, previousLog)
 				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previousGroups))
+				require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(previousUsableGroups))
 			})
 			require.NoError(t, model.InitDB())
 			db := model.DB
@@ -166,7 +169,8 @@ func TestGetPerfMetricsSummaryFiltersSelectedGroup(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, connection.Close()) })
 			require.NoError(t, db.AutoMigrate(&model.PerfMetric{}))
-			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"a":1,"b":1,"empty":1}`))
+			require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"a":1,"b":1,"empty":1,"private":1}`))
+			require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"a":"Public A","b":"Public B","empty":"Empty"}`))
 			var version string
 			versionQuery := "SELECT version()"
 			if dialect.name == "sqlite" {
@@ -180,6 +184,7 @@ func TestGetPerfMetricsSummaryFiltersSelectedGroup(t *testing.T) {
 				{ModelName: "group-model", Group: "a", BucketTs: bucketTs, RequestCount: 4, SuccessCount: 4},
 				{ModelName: "group-model", Group: "b", BucketTs: bucketTs, RequestCount: 4, SuccessCount: 1},
 				{ModelName: "group-model", Group: "inactive", BucketTs: bucketTs, RequestCount: 100},
+				{ModelName: "group-model", Group: "private", BucketTs: bucketTs, RequestCount: 100},
 			}).Error)
 
 			gin.SetMode(gin.TestMode)
@@ -191,7 +196,8 @@ func TestGetPerfMetricsSummaryFiltersSelectedGroup(t *testing.T) {
 				rate  float64
 				empty bool
 			}{
-				{name: "all active groups", rate: 62.5},
+				{name: "all allowed groups", rate: 62.5},
+				{name: "private active group", query: "&group=private", empty: true},
 				{name: "group a", query: "&group=a", rate: 100},
 				{name: "group b", query: "&group=b", rate: 25},
 				{name: "group without requests", query: "&group=empty", empty: true},

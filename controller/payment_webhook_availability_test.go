@@ -416,7 +416,25 @@ func TestEpayRSAModeSignsOrdersAndVerifiesCallbacks(t *testing.T) {
 	unsigned := maps.Clone(paid)
 	delete(unsigned, "sign")
 
+	platform.Config.PartnerID = "other-merchant"
+	wrongMerchantPaid, err := platform.SignParams(paidFields)
+	require.NoError(t, err)
+	wrongMerchantPending, err := platform.SignParams(map[string]string{
+		"type": "alipay", "money": "1.00", "name": "item", "out_trade_no": "order", "trade_status": "WAIT_BUYER_PAY",
+	})
+	require.NoError(t, err)
+	platform.Config.PartnerID = ""
+	missingMerchantPaid, err := platform.SignParams(paidFields)
+	require.NoError(t, err)
+	missingMerchantPending, err := platform.SignParams(map[string]string{
+		"type": "alipay", "money": "1.00", "name": "item", "out_trade_no": "order", "trade_status": "WAIT_BUYER_PAY",
+	})
+	require.NoError(t, err)
 	assertEpayCallbacksVerifyBeforeSettlement(t, []epayCallbackCase{
+		{name: "valid signature for another merchant", params: wrongMerchantPaid},
+		{name: "valid signature without merchant", params: missingMerchantPaid},
+		{name: "pending for another merchant", params: wrongMerchantPending},
+		{name: "pending without merchant", params: missingMerchantPending},
 		{name: "valid pending signed by platform", params: pending, validPending: true},
 		{name: "tampered amount", params: tampered},
 		{name: "signed with merchant key", params: merchantSigned},
