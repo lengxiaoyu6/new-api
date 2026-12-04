@@ -178,6 +178,108 @@ func TestPerPayConfiguredPaymentMethod(t *testing.T) {
 	}
 }
 
+func TestPerPayCheckoutAmountAllocationDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("set " + dialect.env + " to run this database")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.PerPayOrder{}, &model.PerPayEvent{}, &model.Log{}))
+			cases := []struct {
+				name    string
+				payable int64
+				valid   bool
+			}{
+				{"first checkout at requested amount", 999, true},
+				{"next checkout with surcharge", 1000, true},
+				{"payable below requested amount", 998, false},
+				{"zero payable amount", 0, false},
+			}
+			orders := map[string]*service.PerPayOrderResponse{}
+			createCount := 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var order *service.PerPayOrderResponse
+				switch r.Method {
+				case http.MethodPost:
+					var request service.PerPayCreateRequest
+					require.NoError(t, common.DecodeJson(r.Body, &request))
+					require.EqualValues(t, 999, request.AmountCents)
+					require.Less(t, createCount, len(cases))
+					order = &service.PerPayOrderResponse{
+						OrderID: fmt.Sprintf("provider-order-%d", createCount), MerchantOrderNo: request.MerchantOrderNo,
+						RequestedAmountCents: request.AmountCents, PayableAmountCents: cases[createCount].payable,
+						Currency: "CNY", Version: 1,
+					}
+					order.Checkout.Status = "OPEN"
+					order.Checkout.CheckoutURL = "https://pay.example/checkout/" + order.OrderID
+					order.Payment.Status = "UNPAID"
+					order.Refund.Status = "NONE"
+					orders[order.OrderID] = order
+					createCount++
+				case http.MethodGet:
+					order = orders[strings.TrimPrefix(r.URL.Path, "/api/v1/orders/")]
+					require.NotNil(t, order)
+					order.Version = 2
+					order.Payment.Status = "CONFIRMED"
+					order.ReceivedAmountCents = &order.PayableAmountCents
+					order.Payment.ReceivedAmountCents = &order.PayableAmountCents
+				default:
+					t.Errorf("unexpected request method: %s", r.Method)
+					w.WriteHeader(http.StatusMethodNotAllowed)
+					return
+				}
+				body, err := common.Marshal(map[string]any{"data": order})
+				require.NoError(t, err)
+				w.Header().Set("Content-Type", "application/json")
+				_, err = w.Write(body)
+				require.NoError(t, err)
+			}))
+			defer server.Close()
+			perPayTestSettings(t, server.URL)
+			user := model.User{Username: "perpay_allocation", Group: "default", Status: common.UserStatusEnabled}
+			require.NoError(t, db.Create(&user).Error)
+			creditedQuota := 0
+			for _, test := range cases {
+				t.Run(test.name, func(t *testing.T) {
+					var response struct{ Message string }
+					recorder := modelManagementRequest(t, func(c *gin.Context) {
+						c.Set("id", user.Id)
+						RequestPerPay(c)
+					}, http.MethodPost, "/api/user/perpay/pay", map[string]any{"amount": 9.99}, &response)
+					if !test.valid {
+						assert.Equal(t, "error", response.Message)
+						assert.NotContains(t, recorder.Body.String(), "checkout_url")
+					} else if assert.Equal(t, "success", response.Message, "a valid allocation must open checkout on the first attempt") {
+						var checkout struct {
+							Data struct {
+								CheckoutURL string `json:"checkout_url"`
+								OrderID     string `json:"order_id"`
+							}
+						}
+						require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &checkout))
+						order, err := model.GetPerPayOrder(checkout.Data.OrderID)
+						require.NoError(t, err)
+						assert.Equal(t, "https://pay.example/checkout/"+order.OrderID, checkout.Data.CheckoutURL)
+						assert.Equal(t, test.payable, order.PayableAmountCents)
+						for range 2 {
+							_, err = service.SyncPerPayOrder(context.Background(), order.TradeNo, nil, "", "")
+							require.NoError(t, err)
+						}
+						creditedQuota += 4_995_000
+						topUp := model.GetTopUpByTradeNo(order.TradeNo)
+						require.NotNil(t, topUp)
+						assert.Equal(t, common.TopUpStatusSuccess, topUp.Status)
+						assert.InDelta(t, float64(test.payable)/100, topUp.Money, 0.000001)
+					}
+					require.NoError(t, db.First(&user, user.Id).Error)
+					assert.Equal(t, creditedQuota, user.Quota, "credit the original recharge amount once per confirmed order")
+				})
+			}
+		})
+	}
+}
+
 func TestPerPayRechargeDatabaseMatrix(t *testing.T) {
 	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
 		t.Run(dialect.kind, func(t *testing.T) {

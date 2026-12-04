@@ -103,7 +103,7 @@ func ApplyPerPaySnapshot(clientID, endpoint string, snapshot PerPaySnapshot, eve
 		if clientID != order.ClientID || endpoint != order.Endpoint ||
 			snapshot.OrderID == "" || (order.OrderID != "" && snapshot.OrderID != order.OrderID) ||
 			snapshot.Currency != "CNY" || snapshot.RequestedAmountCents != order.RequestedAmountCents ||
-			snapshot.PayableAmountCents <= snapshot.RequestedAmountCents ||
+			snapshot.PayableAmountCents < snapshot.RequestedAmountCents ||
 			snapshot.PayableAmountCents > 9_999_999_999 ||
 			(order.PayableAmountCents != 0 && snapshot.PayableAmountCents != order.PayableAmountCents) ||
 			snapshot.ReceivedAmountCents < 0 || snapshot.ReceivedAmountCents > 9_999_999_999 ||
