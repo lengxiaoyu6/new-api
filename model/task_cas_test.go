@@ -74,6 +74,7 @@ func TestMain(m *testing.M) {
 		&LotteryStockAdjustment{},
 		&LotteryPaymentUsage{},
 		&LotteryAttemptGrant{},
+		&LotteryBalanceCredit{},
 		&UserAccessToken{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
@@ -112,6 +113,7 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM lottery_stock_adjustments")
 		DB.Exec("DELETE FROM lottery_payment_usages")
 		DB.Exec("DELETE FROM lottery_attempt_grants")
+		DB.Exec("DELETE FROM lottery_balance_credits")
 		DB.Exec("DELETE FROM lottery_awards")
 		DB.Exec("DELETE FROM lottery_draws")
 		DB.Exec("DELETE FROM lottery_prize_daily_stocks")

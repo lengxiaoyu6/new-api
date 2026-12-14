@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -599,6 +600,7 @@ func TestLotteryMigrationMatrix(t *testing.T) {
 			})
 
 			lotteryTables := []any{
+				&LotteryBalanceCredit{},
 				&LotteryAttemptGrant{},
 				&LotteryPaymentUsage{},
 				&LotteryStockAdjustment{}, &LotteryAward{}, &LotteryDraw{},
@@ -720,6 +722,15 @@ func TestLotteryMigrationMatrix(t *testing.T) {
 			assert.Equal(t, draw.IdempotencyKey, keptDraw.IdempotencyKey)
 			t.Run("granted_attempts", testGrantedLotteryAttempts)
 			t.Run("payment_amount_upgrade", testLotteryPaymentAmountUpgrade)
+			// Upgrade an existing payment pool by adding administrator balance credits.
+			require.NoError(t, db.Migrator().DropTable(&LotteryBalanceCredit{}))
+			require.NoError(t, db.AutoMigrate(&LotteryBalanceCredit{}))
+			recorder = &migrationSQLRecorder{}
+			require.NoError(t, db.Session(&gorm.Session{Logger: recorder}).AutoMigrate(&LotteryBalanceCredit{}))
+			assert.Empty(t, recorder.schemaMutations())
+			require.NoError(t, db.First(&keptDraw, draw.Id).Error)
+			assert.Equal(t, draw.IdempotencyKey, keptDraw.IdempotencyKey)
+			t.Run("admin_balance_credit", testAdminBalanceLotteryCredit)
 			t.Run("attempt_history", testLotteryAttemptHistory)
 		})
 	}
@@ -1231,5 +1242,118 @@ func testLotteryPaymentAmountUpgrade(t *testing.T) {
 		require.NoError(t, err)
 	}
 	_, err = DrawLottery(activity.Id, user.Id, "upgrade-exhausted", ruleStart)
+	assert.ErrorIs(t, err, ErrLotteryNotEligible)
+}
+
+func TestAdminBalanceLotteryCredit(t *testing.T) {
+	truncateTables(t)
+	testPaymentLottery(t)
+	testAdminBalanceLotteryCredit(t)
+}
+
+func testAdminBalanceLotteryCredit(t *testing.T) {
+	t.Helper()
+	oldQuotaPerUnit := common.QuotaPerUnit
+	oldPrice := operation_setting.Price
+	oldGroupRatio := common.TopupGroupRatio2JSONString()
+	common.QuotaPerUnit = 500_000
+	operation_setting.Price = 7.3
+	require.NoError(t, common.UpdateTopupGroupRatioByJSONString(`{"default":1,"vip":0.8}`))
+	t.Cleanup(func() {
+		common.QuotaPerUnit = oldQuotaPerUnit
+		operation_setting.Price = oldPrice
+		_ = common.UpdateTopupGroupRatioByJSONString(oldGroupRatio)
+	})
+
+	var activity LotteryActivity
+	require.NoError(t, DB.Where("name = ?", PaymentLotteryName).First(&activity).Error)
+	// Ensure current timestamps fall after the cumulative rule start even if
+	// a preceding migration subtest advanced payment_amount_start_at into the future.
+	ruleAt := common.GetTimestamp() - 10
+	require.NoError(t, DB.Model(&activity).Updates(map[string]any{
+		"start_at": min(activity.StartAt, ruleAt), "payment_amount_start_at": ruleAt,
+	}).Error)
+
+	operator := lotteryTestUser(t, 0)
+	require.NoError(t, DB.Model(&operator).Update("role", common.RoleRootUser).Error)
+	user := lotteryTestUser(t, 0)
+	vipUser := lotteryTestUser(t, 0)
+	require.NoError(t, DB.Model(&vipUser).Update("group", "vip").Error)
+
+	// Online Epay payment of CNY 6.00 (600 cents): 0 draws yet, CNY 9.00 remaining.
+	epayTime := common.GetTimestamp() - 5
+	epayTopUp := TopUp{
+		UserId: user.Id, TradeNo: "admin-mix-epay-" + common.GetRandomString(6),
+		PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay",
+		Money: 6, CompleteTime: epayTime, Status: common.TopUpStatusSuccess,
+	}
+	require.NoError(t, DB.Create(&epayTopUp).Error)
+
+	// Admin adds $1.50 (750,000 quota) => 750000 / 500000 * 7.3 * 100 = 1095 cents.
+	// Combined with CNY 6.00 => 1695 cents => earns 1 draw, 1305 cents to next draw.
+	firstAdj, err := AdjustUserQuota(user.Id, operator.Id, common.RoleRootUser, "add", 750_000, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1095, firstAdj.LotteryAmountCents)
+
+	// Admin adds 1,027,397 quota (CNY 15 input at 7.3 exchange rate) => rounds to exact 1500 cents.
+	secondAdj, err := AdjustUserQuota(user.Id, operator.Id, common.RoleRootUser, "add", 1_027_397, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1500, secondAdj.LotteryAmountCents)
+
+	// Excluded operations: countForLottery=false, subtract, override upward, and failed overflow.
+	excludedAdj, err := AdjustUserQuota(user.Id, operator.Id, common.RoleRootUser, "add", 5_000_000, false)
+	require.NoError(t, err)
+	assert.Zero(t, excludedAdj.LotteryAmountCents)
+	subAdj, err := AdjustUserQuota(user.Id, operator.Id, common.RoleRootUser, "subtract", 500_000, true)
+	require.NoError(t, err)
+	assert.Zero(t, subAdj.LotteryAmountCents)
+	overrideAdj, err := AdjustUserQuota(user.Id, operator.Id, common.RoleRootUser, "override", 10_000_000, true)
+	require.NoError(t, err)
+	assert.Zero(t, overrideAdj.LotteryAmountCents)
+	_, err = AdjustUserQuota(user.Id, operator.Id, common.RoleRootUser, "add", common.MaxWalletQuota, true)
+	assert.ErrorIs(t, err, ErrWalletQuotaLimitExceeded)
+
+	// Pre-rule and future credits must be ignored.
+	require.NoError(t, DB.Create(&LotteryBalanceCredit{
+		UserId: user.Id, Quota: 5_000_000, AmountCents: 7300, OperatorId: operator.Id, CreatedAt: ruleAt - 100,
+	}).Error)
+	require.NoError(t, DB.Create(&LotteryBalanceCredit{
+		UserId: user.Id, Quota: 5_000_000, AmountCents: 7300, OperatorId: operator.Id, CreatedAt: common.GetTimestamp() + 3600,
+	}).Error)
+
+	checkAt := time.Unix(common.GetTimestamp()+1, 0)
+	view, err := GetLotteryActivityView(activity.Id, user.Id, checkAt)
+	require.NoError(t, err)
+	assert.Equal(t, 2, view.RemainingAttempts)
+	assert.Equal(t, &LotteryPaymentProgress{TotalPaidCents: 3195, CentsToNextDraw: 1305}, view.PaymentProgress)
+
+	// VIP user ($10 * 7.3 * 0.8 = CNY 58.40 = 5840 cents) => 3 draws, CNY 1.60 to next draw.
+	vipAdj, err := AdjustUserQuota(vipUser.Id, operator.Id, common.RoleRootUser, "add", 5_000_000, true)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5840, vipAdj.LotteryAmountCents)
+	vipView, err := GetLotteryActivityView(activity.Id, vipUser.Id, checkAt)
+	require.NoError(t, err)
+	assert.Equal(t, 3, vipView.RemainingAttempts)
+	assert.Equal(t, &LotteryPaymentProgress{TotalPaidCents: 5840, CentsToNextDraw: 160}, vipView.PaymentProgress)
+
+	// Attempt history exposes admin_balance rows alongside payment and admin_grant.
+	history, err := GetLotteryAttemptHistoryPage(user.Id, 1, 20, checkAt)
+	require.NoError(t, err)
+	require.Len(t, history.Items, 2)
+	for _, item := range history.Items {
+		assert.Equal(t, LotteryAttemptSourceAdminBalance, item.Source)
+		assert.Equal(t, 1, item.Count)
+	}
+
+	// Drawing consumes the cumulative attempts earned via admin balance additions.
+	oldRandom := lotteryRandomSource
+	lotteryRandomSource = func() (int64, error) { return LotteryWeightTotal - 1, nil }
+	t.Cleanup(func() { lotteryRandomSource = oldRandom })
+	for i := range 2 {
+		draw, err := DrawLottery(activity.Id, user.Id, fmt.Sprintf("admin-credit-draw-%d-%s", i, common.GetRandomString(4)), checkAt)
+		require.NoError(t, err)
+		assert.True(t, draw.Draw.CumulativePaid)
+	}
+	_, err = DrawLottery(activity.Id, user.Id, "admin-credit-exhausted-"+common.GetRandomString(4), checkAt)
 	assert.ErrorIs(t, err, ErrLotteryNotEligible)
 }

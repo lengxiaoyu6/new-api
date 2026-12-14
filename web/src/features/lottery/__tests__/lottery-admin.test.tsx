@@ -141,7 +141,7 @@ it('creates an active prize pool on the first configuration save without creatin
 
   expect(await screen.findByLabelText('Lottery title')).toBeVisible()
   expect(screen.getByLabelText('Lottery rules')).toHaveValue(
-    'Earn one draw per CNY 15 paid via Epay or PerPay. Leftover amounts and unused draws carry over.'
+    'Earn one draw per CNY 15 from Epay, PerPay, or qualifying administrator balance top-ups. Leftover amounts and unused draws carry over.'
   )
   expect(screen.queryByText('Create activity')).not.toBeInTheDocument()
   expect(screen.queryByLabelText('Required spend')).not.toBeInTheDocument()

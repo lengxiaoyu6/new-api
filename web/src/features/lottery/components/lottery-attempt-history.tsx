@@ -73,10 +73,15 @@ export function LotteryAttemptHistory(props: { active: boolean }) {
     {
       accessorKey: 'source',
       header: t('Source'),
-      cell: ({ row }) =>
-        row.original.source === 'payment'
-          ? t('Online payment')
-          : t('Administrator gift'),
+      cell: ({ row }) => {
+        if (row.original.source === 'payment') {
+          return t('Online payment')
+        }
+        if (row.original.source === 'admin_balance') {
+          return t('Administrator balance top-up')
+        }
+        return t('Administrator gift')
+      },
     },
     {
       accessorKey: 'count',

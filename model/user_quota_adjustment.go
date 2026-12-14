@@ -16,13 +16,14 @@ var (
 // UserQuotaAdjustment is the immutable database snapshot of a committed manual
 // adjustment. Pending relay deductions in the quota cache are not part of it.
 type UserQuotaAdjustment struct {
-	UserID   int
-	Username string
-	Before   int
-	After    int
+	UserID             int
+	Username           string
+	Before             int
+	After              int
+	LotteryAmountCents int64
 }
 
-func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuotaAdjustment, error) {
+func AdjustUserQuota(userID, operatorID, operatorRole int, mode string, value int, countForLottery bool) (*UserQuotaAdjustment, error) {
 	if userID <= 0 || (mode != "add" && mode != "subtract" && mode != "override") {
 		return nil, ErrInvalidUserQuotaAdjustment
 	}
@@ -67,7 +68,27 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 				return gorm.ErrRecordNotFound
 			}
 		}
-		adjustment = UserQuotaAdjustment{UserID: user.Id, Username: user.Username, Before: user.Quota, After: after}
+		var lotteryAmountCents int64
+		if mode == "add" && countForLottery {
+			lotteryAmountCents = calculateAdminQuotaLotteryCents(value, user.Group)
+			if lotteryAmountCents > 0 {
+				credit := LotteryBalanceCredit{
+					UserId:      user.Id,
+					Quota:       int64(value),
+					AmountCents: lotteryAmountCents,
+					OperatorId:  operatorID,
+					CreatedAt:   common.GetTimestamp(),
+				}
+				if err := tx.Create(&credit).Error; err != nil {
+					return err
+				}
+			}
+		}
+		adjustment = UserQuotaAdjustment{
+			UserID: user.Id, Username: user.Username,
+			Before: user.Quota, After: after,
+			LotteryAmountCents: lotteryAmountCents,
+		}
 		return nil
 	})
 	if err != nil {

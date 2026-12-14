@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/go-redis/redis/v8"
 
@@ -69,7 +70,7 @@ func setupManageUserTestDB(t *testing.T) *gorm.DB {
 			}
 		}
 	})
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.UserSession{}, &model.CasbinRule{}, &model.AuthzRole{}, &model.AuthFlow{}, &model.TwoFA{}, &model.PasskeyCredential{}, &model.UserAccessToken{}, &model.LotteryBalanceCredit{}))
 	require.NoError(t, logDB.AutoMigrate(&model.Log{}, &model.AuditLog{}))
 	versionQuery := "SELECT version()"
 	if dialect == "sqlite" {
@@ -372,17 +373,28 @@ func TestLotteryAttemptHistoryRequiresSessionAndFiltersCurrentUser(t *testing.T)
 }
 
 func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
+	oldQuotaPerUnit := common.QuotaPerUnit
+	oldPrice := operation_setting.Price
+	common.QuotaPerUnit = 500_000
+	operation_setting.Price = 7.3
+	t.Cleanup(func() {
+		common.QuotaPerUnit = oldQuotaPerUnit
+		operation_setting.Price = oldPrice
+	})
 	for _, tc := range []struct {
 		name, mode, action, content string
 		value, wantQuota            int
+		countForLottery             *bool
+		wantLotteryCredits          int64
 	}{
-		{"add", "add", "user.quota_add", "Increased user quota by 500", 500, 1500},
-		{"subtract", "subtract", "user.quota_subtract", "Decreased user quota by 500", 500, 500},
-		{"override_up", "override", "user.quota_override", "Overrode user quota from 1000 to 1500", 1500, 1500},
-		{"override_down", "override", "user.quota_override", "Overrode user quota from 1000 to 500", 500, 500},
-		{"override_unchanged", "override", "user.quota_override", "Overrode user quota from 1000 to 1000", 1000, 1000},
-		{"override_zero", "override", "user.quota_override", "Overrode user quota from 1000 to 0", 0, 0},
-		{"override_negative", "override", "user.quota_override", "Overrode user quota from 1000 to -1", -1, -1},
+		{"add", "add", "user.quota_add", "Increased user quota by 500", 500, 1500, nil, 1},
+		{"add_without_lottery", "add", "user.quota_add", "Increased user quota by 500", 500, 1500, func() *bool { v := false; return &v }(), 0},
+		{"subtract", "subtract", "user.quota_subtract", "Decreased user quota by 500", 500, 500, nil, 0},
+		{"override_up", "override", "user.quota_override", "Overrode user quota from 1000 to 1500", 1500, 1500, nil, 0},
+		{"override_down", "override", "user.quota_override", "Overrode user quota from 1000 to 500", 500, 500, nil, 0},
+		{"override_unchanged", "override", "user.quota_override", "Overrode user quota from 1000 to 1000", 1000, 1000, nil, 0},
+		{"override_zero", "override", "user.quota_override", "Overrode user quota from 1000 to 0", 0, 0, nil, 0},
+		{"override_negative", "override", "user.quota_override", "Overrode user quota from 1000 to -1", -1, -1, nil, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := setupManageUserTestDB(t)
@@ -390,11 +402,19 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			require.NoError(t, db.Create(&user).Error)
 			createQuotaTestOperator(t, db, common.RoleRootUser)
 
-			recorder := performManageUserRequest(t, fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"value":%d}`, user.Id, tc.mode, tc.value))
+			body := fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"value":%d}`, user.Id, tc.mode, tc.value)
+			if tc.countForLottery != nil {
+				body = fmt.Sprintf(`{"id":%d,"action":"add_quota","mode":%q,"value":%d,"count_for_lottery":%t}`, user.Id, tc.mode, tc.value, *tc.countForLottery)
+			}
+			recorder := performManageUserRequest(t, body)
 			assert.Equal(t, http.StatusOK, recorder.Code)
 			require.Contains(t, recorder.Body.String(), `"success":true`)
 			require.NoError(t, db.First(&user, user.Id).Error)
 			assert.Equal(t, tc.wantQuota, user.Quota)
+
+			var creditCount int64
+			require.NoError(t, db.Model(&model.LotteryBalanceCredit{}).Where("user_id = ?", user.Id).Count(&creditCount).Error)
+			assert.Equal(t, tc.wantLotteryCredits, creditCount)
 
 			logs, total, err := model.GetAllLogs(model.LogFilter{Type: model.LogTypeTopup}, 0, 20)
 			require.NoError(t, err)
@@ -422,6 +442,9 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			expectedParams := model.AuditFields{"target_user_id": user.Id, "target_username": user.Username, "mode": tc.mode, "requested_quota": tc.value, "from": 1000, "to": tc.wantQuota}
 			if tc.mode != "override" {
 				expectedParams["quota"] = tc.value
+			}
+			if tc.mode == "add" {
+				expectedParams["count_for_lottery"] = tc.countForLottery == nil || *tc.countForLottery
 			}
 			expected, err := common.Marshal(expectedParams)
 			require.NoError(t, err)
@@ -675,7 +698,7 @@ func TestManageUserQuotaConcurrentSnapshots(t *testing.T) {
 	results := make(chan result, 2)
 	for _, value := range []int{10, 20} {
 		go func(value int) {
-			adjustment, err := model.AdjustUserQuota(user.Id, common.RoleRootUser, "add", value)
+			adjustment, err := model.AdjustUserQuota(user.Id, 9999, common.RoleRootUser, "add", value, true)
 			results <- result{adjustment, err, value}
 		}(value)
 	}

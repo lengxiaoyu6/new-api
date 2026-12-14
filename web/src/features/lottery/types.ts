@@ -127,7 +127,7 @@ export type LotteryDrawResponse = {
 
 export type LotteryAttemptHistoryItem = {
   id: number
-  source: 'payment' | 'admin_grant'
+  source: 'payment' | 'admin_balance' | 'admin_grant'
   count: number
   reason: string
   created_at: number

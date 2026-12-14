@@ -43,7 +43,8 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 		markAuditLogged(c)
 	}()
 
-	adjustment, err := model.AdjustUserQuota(req.Id, c.GetInt("role"), req.Mode, req.Value)
+	countForLottery := req.CountForLottery == nil || *req.CountForLottery
+	adjustment, err := model.AdjustUserQuota(req.Id, c.GetInt("id"), c.GetInt("role"), req.Mode, req.Value, countForLottery)
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrInvalidUserQuotaAdjustment):
@@ -74,6 +75,9 @@ func manageUserQuota(c *gin.Context, req ManageRequest) {
 	params["to"] = adjustment.After
 	if req.Mode != "override" {
 		params["quota"] = req.Value
+	}
+	if req.Mode == "add" {
+		params["count_for_lottery"] = countForLottery
 	}
 	success = true
 	operation := model.AuditOperation{Action: action, Params: params}

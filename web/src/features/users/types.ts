@@ -143,6 +143,7 @@ export interface ManageUserQuotaPayload {
   action: 'add_quota'
   mode: QuotaAdjustMode
   value: number
+  count_for_lottery?: boolean
 }
 
 // ============================================================================

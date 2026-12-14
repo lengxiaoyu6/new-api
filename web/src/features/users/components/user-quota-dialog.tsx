@@ -16,7 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -24,6 +25,7 @@ import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -42,9 +44,18 @@ interface UserQuotaDialogProps {
 
 export function UserQuotaDialog(props: UserQuotaDialogProps) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
+  const lotterySwitchId = useId()
   const [mode, setMode] = useState<QuotaAdjustMode>('add')
   const [amount, setAmount] = useState('')
+  const [countForLottery, setCountForLottery] = useState(true)
   const [loading, setLoading] = useState(false)
+
+  const resetForm = () => {
+    setAmount('')
+    setMode('add')
+    setCountForLottery(true)
+  }
 
   const { meta: currencyMeta } = getCurrencyDisplay()
   const currencyLabel = getCurrencyLabel()
@@ -83,11 +94,19 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
         action: 'add_quota',
         mode,
         value: mode === 'override' ? value : Math.abs(value),
+        ...(mode === 'add' ? { count_for_lottery: countForLottery } : {}),
       })
       if (result.success) {
         toast.success(t('Quota adjusted successfully'))
-        setAmount('')
-        setMode('add')
+        if (mode === 'add' && countForLottery) {
+          void queryClient.invalidateQueries({
+            queryKey: ['lottery-activities'],
+          })
+          void queryClient.invalidateQueries({
+            queryKey: ['lottery-attempt-history'],
+          })
+        }
+        resetForm()
         props.onOpenChange(false)
         props.onSuccess()
       } else {
@@ -100,9 +119,15 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
     }
   }
 
+  const handleOpenChange = (open: boolean) => {
+    if (!open) {
+      resetForm()
+    }
+    props.onOpenChange(open)
+  }
+
   const handleCancel = () => {
-    setAmount('')
-    setMode('add')
+    resetForm()
     props.onOpenChange(false)
   }
 
@@ -113,7 +138,7 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
   return (
     <Dialog
       open={props.open}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={handleOpenChange}
       title={t('Adjust Quota')}
       description={t('Select an operation mode and enter the amount')}
       contentHeight='auto'
@@ -174,6 +199,29 @@ export function UserQuotaDialog(props: UserQuotaDialogProps) {
             }}
           />
         </div>
+
+        {mode === 'add' && (
+          <div className='flex items-center justify-between gap-3 rounded-md border px-3 py-2'>
+            <div className='space-y-0.5'>
+              <Label htmlFor={lotterySwitchId} className='cursor-pointer'>
+                {t('Count toward lottery')}
+              </Label>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Adds the equivalent top-up amount to cumulative lottery progress.'
+                )}
+              </p>
+            </div>
+            <Switch
+              id={lotterySwitchId}
+              checked={countForLottery}
+              onCheckedChange={(checked) =>
+                setCountForLottery(Boolean(checked))
+              }
+              disabled={loading}
+            />
+          </div>
+        )}
       </div>
     </Dialog>
   )

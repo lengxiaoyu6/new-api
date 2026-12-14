@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -186,6 +187,51 @@ func GrantLotteryAttemptsToAll(operatorID, operatorRole, count int, requestID, r
 	return recipients, nil
 }
 
+const (
+	LotteryAttemptSourcePayment      = "payment"
+	LotteryAttemptSourceAdminBalance = "admin_balance"
+	LotteryAttemptSourceAdminGrant   = "admin_grant"
+)
+
+// LotteryBalanceCredit records an administrator balance addition that counts
+// toward the cumulative payment lottery progress.
+type LotteryBalanceCredit struct {
+	Id          int   `json:"id" gorm:"primaryKey"`
+	UserId      int   `json:"user_id" gorm:"not null;index"`
+	Quota       int64 `json:"quota" gorm:"not null"`
+	AmountCents int64 `json:"amount_cents" gorm:"not null"`
+	OperatorId  int   `json:"operator_id" gorm:"not null;index"`
+	CreatedAt   int64 `json:"created_at" gorm:"bigint;not null;index"`
+}
+
+func calculateAdminQuotaLotteryCents(quota int, group string) int64 {
+	if quota <= 0 || common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+		return 0
+	}
+	price := operation_setting.Price
+	if price <= 0 || math.IsNaN(price) || math.IsInf(price, 0) {
+		return 0
+	}
+	group = strings.TrimSpace(group)
+	if group == "" {
+		group = "default"
+	}
+	ratio := common.GetTopupGroupRatio(group)
+	if ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		ratio = 1
+	}
+	cents := decimal.NewFromInt(int64(quota)).
+		Mul(decimal.NewFromFloat(price)).
+		Mul(decimal.NewFromFloat(ratio)).
+		Mul(decimal.NewFromInt(100)).
+		Div(decimal.NewFromFloat(common.QuotaPerUnit)).
+		Round(0)
+	if cents.LessThanOrEqual(decimal.Zero) || cents.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
+		return 0
+	}
+	return cents.IntPart()
+}
+
 // LotteryPaymentUsage records draws earned under the former per-order rule.
 type LotteryPaymentUsage struct {
 	TopUpId   int   `json:"top_up_id" gorm:"primaryKey;autoIncrement:false"`
@@ -222,50 +268,91 @@ func cumulativeLotteryPaymentCents(tx *gorm.DB, userID int, activity LotteryActi
 	if activity.PaymentAmountStartAt == 0 || activity.PaymentAmountStartAt > acceptedAt {
 		return 0, nil
 	}
+	startAt := max(activity.StartAt, activity.PaymentAmountStartAt)
 	confirmed := tx.Model(&PerPayOrder{}).Select("trade_no AS confirmed_trade_no, received_amount_cents").
 		Where("payment_status = ? AND refund_status = ? AND received_amount_cents > 0", "CONFIRMED", "NONE")
 	rows, err := lotteryOnlinePayments(tx, userID, PaymentProviderEpay, PaymentProviderPerPay).
 		Joins("LEFT JOIN (?) AS perpay ON perpay.confirmed_trade_no = top_ups.trade_no AND payment_provider = ?", confirmed, PaymentProviderPerPay).
 		Where("payment_provider IS NULL OR payment_provider <> ? OR perpay.confirmed_trade_no IS NOT NULL", PaymentProviderPerPay).
-		Where("complete_time >= ? AND complete_time <= ?", max(activity.StartAt, activity.PaymentAmountStartAt), acceptedAt).
+		Where("complete_time >= ? AND complete_time <= ?", startAt, acceptedAt).
 		Where("id NOT IN (?)", usedLotteryPayments(tx, userID)).
 		Select("id, complete_time, money, COALESCE(perpay.received_amount_cents, 0)").
 		Order("complete_time ASC, id ASC").Rows()
 	if err != nil {
 		return 0, err
 	}
-	defer rows.Close()
 
-	var totalCents int64
+	type cumulativeEvent struct {
+		item      LotteryAttemptHistoryItem
+		paidCents int64
+	}
+	var events []cumulativeEvent
 	for rows.Next() {
-		item := LotteryAttemptHistoryItem{Source: "payment"}
+		item := LotteryAttemptHistoryItem{Source: LotteryAttemptSourcePayment}
 		var money float64
 		var paidCents int64
 		if err := rows.Scan(&item.Id, &item.CreatedAt, &money, &paidCents); err != nil {
+			_ = rows.Close()
 			return 0, err
 		}
 		if paidCents == 0 {
 			amount, err := decimal.NewFromString(strconv.FormatFloat(money, 'f', 2, 64))
 			if err != nil {
+				_ = rows.Close()
 				return 0, ErrLotteryQualification
 			}
 			cents := amount.Shift(2)
 			if cents.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
+				_ = rows.Close()
 				return 0, ErrLotteryQualification
 			}
 			paidCents = cents.IntPart()
 		}
-		if paidCents > math.MaxInt64-totalCents {
+		if paidCents <= 0 {
+			continue
+		}
+		events = append(events, cumulativeEvent{item: item, paidCents: paidCents})
+	}
+	rowsErr := rows.Err()
+	_ = rows.Close()
+	if rowsErr != nil {
+		return 0, rowsErr
+	}
+
+	var credits []LotteryBalanceCredit
+	if err := tx.Where("user_id = ? AND amount_cents > 0 AND created_at >= ? AND created_at <= ?", userID, startAt, acceptedAt).
+		Order("created_at ASC, id ASC").Find(&credits).Error; err != nil {
+		return 0, err
+	}
+	for _, credit := range credits {
+		events = append(events, cumulativeEvent{
+			item:      LotteryAttemptHistoryItem{Id: credit.Id, Source: LotteryAttemptSourceAdminBalance, CreatedAt: credit.CreatedAt},
+			paidCents: credit.AmountCents,
+		})
+	}
+	slices.SortFunc(events, func(left, right cumulativeEvent) int {
+		if order := cmp.Compare(left.item.CreatedAt, right.item.CreatedAt); order != 0 {
+			return order
+		}
+		if order := cmp.Compare(left.item.Source, right.item.Source); order != 0 {
+			return order
+		}
+		return cmp.Compare(left.item.Id, right.item.Id)
+	})
+
+	var totalCents int64
+	for _, event := range events {
+		if event.paidCents > math.MaxInt64-totalCents {
 			return 0, ErrLotteryQualification
 		}
 		before := totalCents / lotteryPaymentStepCents
-		totalCents += paidCents
+		totalCents += event.paidCents
 		if earned := totalCents/lotteryPaymentStepCents - before; record != nil && earned > 0 {
-			item.Count = int(earned)
-			record(item)
+			event.item.Count = int(earned)
+			record(event.item)
 		}
 	}
-	return totalCents, rows.Err()
+	return totalCents, nil
 }
 
 func cumulativeLotteryPaymentStatus(tx *gorm.DB, userID int, activity LotteryActivity, acceptedAt int64) (*LotteryPaymentProgress, int64, error) {
@@ -321,12 +408,12 @@ func GetLotteryAttemptHistoryPage(userID, page, pageSize int, now time.Time) (*L
 		return nil, err
 	}
 	payments := legacyLotteryPayments(DB, userID, activity, now.Unix()).
-		Select("id, ? AS source, 1 AS count, ? AS reason, complete_time AS created_at", "payment", "")
+		Select("id, ? AS source, 1 AS count, ? AS reason, complete_time AS created_at", LotteryAttemptSourcePayment, "")
 	if activity.Id == 0 {
 		payments = payments.Where("1 = 0")
 	}
 	grants := DB.Model(&LotteryAttemptGrant{}).Where("user_id = ?", userID).
-		Select("id, ? AS source, count, reason, created_at", "admin_grant")
+		Select("id, ? AS source, count, reason, created_at", LotteryAttemptSourceAdminGrant)
 	// GORM has no UNION builder; both subqueries retain parameter binding.
 	query := DB.Table("(? UNION ALL ?) AS attempt_history", payments, grants)
 	var cumulative []LotteryAttemptHistoryItem

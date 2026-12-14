@@ -201,8 +201,13 @@ it('shows an equal-segment prize wheel without exposing probability values', asy
 it.each([
   { name: 'missing rules', ruleText: '' },
   {
-    name: 'a saved former default',
+    name: 'a saved former per-order default',
     ruleText: '每笔在线支付成功可获得一次抽奖机会，未使用的次数可累计保留。',
+  },
+  {
+    name: 'a saved former online-only cumulative default',
+    ruleText:
+      '通过易支付或 PerPay 累计实付每满 15 元，可获得 1 次抽奖机会。未满 15 元的部分可继续累计，未使用的次数保留。',
   },
 ])('shows the cumulative payment rule for $name', async ({ ruleText }) => {
   mockLotteryGet([{ ...activity, rule_text: ruleText }])
@@ -210,7 +215,7 @@ it.each([
 
   expect(
     await screen.findByText(
-      'Earn one draw per CNY 15 paid via Epay or PerPay. Leftover amounts and unused draws carry over.'
+      'Earn one draw per CNY 15 from Epay, PerPay, or qualifying administrator balance top-ups. Leftover amounts and unused draws carry over.'
     )
   ).toBeVisible()
   client.clear()
@@ -532,6 +537,13 @@ it('shows payment and administrator acquisitions with paginated attempt history'
               },
               {
                 id: 1,
+                source: 'admin_balance',
+                count: 3,
+                reason: '',
+                created_at: 1_792_750_000,
+              },
+              {
+                id: 1,
                 source: 'payment',
                 count: 1,
                 reason: '',
@@ -564,8 +576,10 @@ it('shows payment and administrator acquisitions with paginated attempt history'
     screen.getByRole('tabpanel', { name: 'Attempt history' })
   )
   expect(await panel.findByText('Administrator gift')).toBeVisible()
+  expect(panel.getByText('Administrator balance top-up')).toBeVisible()
   expect(panel.getByText('Online payment')).toBeVisible()
   expect(panel.getByText('+2')).toBeVisible()
+  expect(panel.getByText('+3')).toBeVisible()
   expect(panel.getByText('+1')).toBeVisible()
   expect(panel.getByText(reason.trim())).toBeVisible()
   expect(
