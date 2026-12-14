@@ -255,12 +255,12 @@ describe('pricing controls', () => {
       </main>
     )
 
-    expect(getComputedStyle(screen.getByRole('combobox')).height).toBe('2.5rem')
+    expect(getComputedStyle(screen.getByRole('combobox')).height).toBe('40px')
     expect(
       getComputedStyle(
         screen.getByRole('group', { name: 'Price display mode' })
       ).height
-    ).toBe('2.5rem')
+    ).toBe('40px')
   })
 
   it('keeps page-size options inside the catalog theme and applies a selected page size', async () => {

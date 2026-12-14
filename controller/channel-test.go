@@ -67,15 +67,16 @@ var providerTestEndpoints = []constant.EndpointType{
 }
 
 // providerTestEndpoint returns the endpoint a task plugin channel test uses
-// for model instead of requestPath, which meta's relay routes do not serve.
-// ok is false when they serve requestPath or none of the test endpoints.
-func providerTestEndpoint(meta jsplugin.Meta, requestPath, model string) (endpoint constant.EndpointType, ok bool) {
-	if _, served := meta.RelayRoute(requestPath, model); served {
+// for model instead of requestPath, which meta's relay routes that are on for
+// the channel (toggles are its plugin_routes) do not serve. ok is false when
+// they serve requestPath or none of the test endpoints.
+func providerTestEndpoint(meta jsplugin.Meta, toggles map[string]bool, requestPath, model string) (endpoint constant.EndpointType, ok bool) {
+	if _, served := meta.ChannelRelayRoute(toggles, requestPath, model); served {
 		return "", false
 	}
 	for _, endpoint := range providerTestEndpoints {
 		info, _ := common.GetDefaultEndpointInfo(endpoint)
-		if _, served := meta.RelayRoute(strings.ReplaceAll(info.Path, "{model}", model), model); served {
+		if _, served := meta.ChannelRelayRoute(toggles, strings.ReplaceAll(info.Path, "{model}", model), model); served {
 			return endpoint, true
 		}
 	}
@@ -181,7 +182,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	// A task plugin channel tests on an endpoint its relay routes serve for the
 	// model: the default one when they serve it, else the first they serve.
 	if providerChannel && endpointType == "" {
-		if endpoint, ok := providerTestEndpoint(plugin.Meta, requestPath, testModel); ok {
+		if endpoint, ok := providerTestEndpoint(plugin.Meta, channel.GetOtherSettings().PluginRoutes, requestPath, testModel); ok {
 			endpointType = string(endpoint)
 			endpointInfo, _ := common.GetDefaultEndpointInfo(endpoint)
 			requestPath = strings.ReplaceAll(endpointInfo.Path, "{model}", testModel)
@@ -920,15 +921,18 @@ func TestChannel(c *gin.Context) {
 	}
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
 	if result.localErr != nil {
-		message := result.localErr.Error()
 		resp := gin.H{
 			"success": false,
-			"message": message,
+			"message": common.PublicError(result.localErr).Error(),
 			"time":    0.0,
 		}
 		if result.newAPIError != nil {
-			service.ApplyStatusCodeResponseMapping(result.newAPIError, channel.GetStatusCodeResponseMapping())
-			resp["message"] = result.newAPIError.Error()
+			messageOverridden := service.ApplyStatusCodeResponseMapping(result.newAPIError, channel.GetStatusCodeResponseMapping())
+			if messageOverridden {
+				resp["message"] = common.PublicErrorText(result.newAPIError.Error())
+			} else {
+				resp["message"] = common.PublicError(result.newAPIError).Error()
+			}
 			resp["error_code"] = result.newAPIError.ToOpenAIError().Code
 		}
 		c.JSON(http.StatusOK, resp)
@@ -939,10 +943,14 @@ func TestChannel(c *gin.Context) {
 	go channel.UpdateResponseTime(milliseconds)
 	consumedTime := float64(milliseconds) / 1000.0
 	if result.newAPIError != nil {
-		service.ApplyStatusCodeResponseMapping(result.newAPIError, channel.GetStatusCodeResponseMapping())
+		messageOverridden := service.ApplyStatusCodeResponseMapping(result.newAPIError, channel.GetStatusCodeResponseMapping())
+		message := common.PublicError(result.newAPIError).Error()
+		if messageOverridden {
+			message = common.PublicErrorText(result.newAPIError.Error())
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"success":    false,
-			"message":    result.newAPIError.Error(),
+			"message":    message,
 			"time":       consumedTime,
 			"error_code": result.newAPIError.ToOpenAIError().Code,
 		})

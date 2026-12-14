@@ -549,7 +549,7 @@ func TestLotteryMigrationMatrix(t *testing.T) {
 	}{
 		{
 			name: "sqlite", database: common.DatabaseTypeSQLite,
-			dialector: func(string) gorm.Dialector { return sqlite.Open(":memory:") },
+			dialector: func(string) gorm.Dialector { return sqliteDialector{sqlite.Dialector{DSN: ":memory:"}} },
 		},
 		{
 			name: "mysql", env: "TEST_MYSQL_DSN", database: common.DatabaseTypeMySQL,
@@ -573,7 +573,7 @@ func TestLotteryMigrationMatrix(t *testing.T) {
 			if test.env != "" && dsn == "" {
 				t.Skipf("%s is not configured", test.env)
 			}
-			db, err := gorm.Open(test.dialector(dsn), newGormConfig(false))
+			db, err := openDatabase(test.dialector(dsn), false)
 			require.NoError(t, err)
 			sqlDB, err := db.DB()
 			require.NoError(t, err)

@@ -60,6 +60,7 @@ func TestStripeSubscriptionCheckoutReturnsToSubscriptionUsage(t *testing.T) {
 				assert.Equal(t, "https://dashboard.example.com/subscription-usage", request.Form.Get("success_url"))
 				assert.Equal(t, "https://dashboard.example.com/subscription-usage", request.Form.Get("cancel_url"))
 				assert.Equal(t, "subscription", request.Form.Get("mode"))
+				assert.Empty(t, request.Form.Get("client_reference_id"))
 				return &http.Response{
 					StatusCode: http.StatusOK,
 					Header:     make(http.Header),
@@ -69,9 +70,10 @@ func TestStripeSubscriptionCheckoutReturnsToSubscriptionUsage(t *testing.T) {
 		},
 	}))
 
-	link, err := genStripeSubscriptionLink("subscription-order", "", "buyer@example.com", "price_test")
+	checkout, err := createStripeSubscriptionSession("", "buyer@example.com", "price_test")
 	require.NoError(t, err)
-	assert.Equal(t, "https://checkout.example.com/session", link)
+	assert.Equal(t, "cs_test", checkout.ID)
+	assert.Equal(t, "https://checkout.example.com/session", checkout.URL)
 }
 
 func TestSubscriptionEpayInvalidReturnOpensSubscriptionUsage(t *testing.T) {

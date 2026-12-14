@@ -141,10 +141,9 @@ func GetModelCacheStats(c *gin.Context) {
 }
 
 func GetUserModelCacheStats(c *gin.Context) {
-	username := c.GetString("username")
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
-	stats, err := model.SumCacheTokensByModel(startTimestamp, endTimestamp, username)
+	stats, err := model.SumUserCacheTokensByModel(c.GetInt("id"), startTimestamp, endTimestamp)
 	if err != nil {
 		common.ApiError(c, err)
 		return

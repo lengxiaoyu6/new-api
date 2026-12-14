@@ -502,6 +502,7 @@ func TestStripeCheckoutKeepsFractionalRechargeAmount(t *testing.T) {
 		assert.Equal(t, "prod_fixture", r.Form.Get("line_items[0][price_data][product]"))
 		assert.Equal(t, "usd", r.Form.Get("line_items[0][price_data][currency]"))
 		assert.Equal(t, "999", r.Form.Get("line_items[0][price_data][unit_amount_decimal]"))
+		assert.Empty(t, r.Form.Get("client_reference_id"))
 		_, _ = w.Write([]byte(`{"id":"cs_fixture","url":"https://checkout.example/fractional"}`))
 	}))
 	defer server.Close()
@@ -509,9 +510,10 @@ func TestStripeCheckoutKeepsFractionalRechargeAmount(t *testing.T) {
 		URL: stripe.String(server.URL),
 	}))
 
-	link, err := genStripeLink("fractional-order", "", "", 9.99, "https://app.example/success", "https://app.example/cancel")
+	checkout, err := createStripeTopUpSession("", "", 9.99, "https://app.example/success", "https://app.example/cancel")
 	require.NoError(t, err)
-	assert.Equal(t, "https://checkout.example/fractional", link)
+	assert.Equal(t, "cs_fixture", checkout.ID)
+	assert.Equal(t, "https://checkout.example/fractional", checkout.URL)
 	assert.Equal(t, []string{"/v1/prices/price_fixture", "/v1/checkout/sessions"}, calls)
 }
 

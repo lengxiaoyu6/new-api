@@ -61,6 +61,7 @@ type PricingNodeProps = {
   characterCount?: boolean
   modelName?: string
   imageCount?: boolean
+  showImageRequestHint?: boolean
   node: VisualPricingNode
   source: string
   currency: PricingCurrency
@@ -295,6 +296,13 @@ function PricingRuleCard(
                     {formatPricingAmount(tier.fixedPrice, props.currency) ||
                       '—'}
                     /{fixedUnit}
+                    {props.showImageRequestHint && (
+                      <span className='text-muted-foreground mt-1 block'>
+                        {t(
+                          'This price applies once per request, even for multiple images. Multiply by image_count to charge per image.'
+                        )}
+                      </span>
+                    )}
                   </span>
                 ) : (
                   <>
@@ -439,6 +447,7 @@ function PricingRuleList(props: PricingNodeProps & { prefix: string }) {
 export function VisualBillingDocumentEditor(props: {
   modelName?: string
   document: VisualBillingDocument
+  showImageRequestHint?: boolean
   currency: PricingCurrency
   issues: VisualBillingIssue[]
   onChange: (document: VisualBillingDocument) => void
@@ -459,6 +468,7 @@ export function VisualBillingDocumentEditor(props: {
         characterCount={props.document.characterCount}
         modelName={props.modelName}
         imageCount={props.document.imageCount}
+        showImageRequestHint={props.showImageRequestHint}
         node={props.document.root}
         prefix=''
         source={props.document.source}
